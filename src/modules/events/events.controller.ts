@@ -85,4 +85,22 @@ export class EventsController {
   register(@Param("id") id: string, @Body() body: RegistrationBody) {
     return this.events.register(id, body)
   }
+
+  // Authenticated attendees can give up their own seat so the waitlist moves forward.
+  @Post("events/:id/registrations/cancel")
+  @HttpCode(200)
+  cancelOwnRegistration(@CurrentUser() user: AuthenticatedUser, @Param("id") id: string) {
+    return this.events.cancelRegistration(user, id)
+  }
+
+  // Organizers or the matching attendee can cancel a specific registration by id.
+  @Post("events/:id/registrations/:registrationId/cancel")
+  @HttpCode(200)
+  cancelRegistration(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id") id: string,
+    @Param("registrationId") registrationId: string
+  ) {
+    return this.events.cancelRegistration(user, id, registrationId)
+  }
 }

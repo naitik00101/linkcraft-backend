@@ -241,6 +241,7 @@ ApplicationSchema.index({ ownerId: 1, createdAt: -1 })
 ApplicationSchema.index({ listingId: 1, status: 1 })
 ApplicationSchema.index({ eventId: 1, status: 1 })
 
+/** An event page. capacity and registeredCount together are the seat counter that registration and the waitlist work on. */
 export interface EventDoc extends Stamps {
   orgId: Id
   ownerId: Id
@@ -252,7 +253,10 @@ export interface EventDoc extends Stamps {
   startsAt: Date
   mode: EventMode
   category: string
+  // Total seats. The organizer can raise it at any time but never below registeredCount.
   capacity: number
+  // Seats taken right now. Changed only with atomic $inc updates (register, promote, cancel), never by read-then-write,
+  // so two requests at the same moment can never overbook the event.
   registeredCount: number
   status: EventStatus
   staffRoles: {
@@ -291,6 +295,11 @@ export const EventSchema = new Schema<EventDoc>(
 // Public event list: published, upcoming, soonest first.
 EventSchema.index({ status: 1, startsAt: 1 })
 
+/**
+ * One person's sign-up for one event. Guests need no account, so the person is identified by email.
+ * Rows are never deleted on cancel: status becomes "cancelled" so the organizer keeps the history.
+ * createdAt doubles as the waitlist position (oldest waitlisted row is promoted first).
+ */
 export interface RegistrationDoc extends Stamps {
   eventId: Id
   name: string
@@ -310,7 +319,12 @@ export const RegistrationSchema = new Schema<RegistrationDoc>(
 )
 // One registration per email per event, so double-clicks and retries cannot register twice (also works for guests without userId).
 RegistrationSchema.index({ eventId: 1, email: 1 }, { unique: true })
+// Organizer roster: all rows of one event in sign-up order.
 RegistrationSchema.index({ eventId: 1, createdAt: 1 })
+// Waitlist promotion: "oldest waitlisted row of this event". Without status in the index Mongo would walk past
+// every registered row first (they are all older), which gets slow on big events.
+RegistrationSchema.index({ eventId: 1, status: 1, createdAt: 1 })
+// Member "My events": one email's rows, newest first.
 RegistrationSchema.index({ email: 1, createdAt: -1 })
 
 export interface SaveDoc extends Stamps {

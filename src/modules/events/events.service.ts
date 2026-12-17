@@ -60,10 +60,27 @@ export class EventsService {
     const event = await this.owned(userId, id)
     // A cancelled event is closed for good; editing it would only confuse people who already got the cancel notice.
     mustBeFree(event.status !== "cancelled", "This event was cancelled")
+    // Shrinking capacity below already confirmed seats would silently overbook the event.
+    if (dto.capacity !== undefined) {
+      mustBeValid(dto.capacity >= event.registeredCount, "Capacity cannot be lower than already registered attendees")
+    }
     const { staffRoles, ...rest } = dto
     const set: Record<string, unknown> = { ...rest }
     if (staffRoles && event.status === "draft") set.staffRoles = this.toRoles(staffRoles)
-    const updated = await this.model.findByIdAndUpdate(id, { $set: set }, { new: true }).lean<Lean<EventDoc>>()
+    let updated = await this.model.findByIdAndUpdate(id, { $set: set }, { new: true }).lean<Lean<EventDoc>>()
+
+    // When a published event gains seats, fill those new seats from the oldest waitlist entries first.
+    if (dto.capacity !== undefined && dto.capacity > event.capacity && event.status === "published") {
+      const openSeats = dto.capacity - event.registeredCount
+      let promoted = 0
+      for (let i = 0; i < openSeats; i++) {
+        if (!(await this.promoteNextWaitlisted(id))) break
+        promoted++
+      }
+      if (promoted > 0) {
+        updated = await this.model.findById(id).lean<Lean<EventDoc>>()
+      }
+    }
     return this.withOrg(updated!)
   }
 
@@ -162,6 +179,90 @@ export class EventsService {
       .catch((error: Error) => this.logger.error(`registration email failed: ${error.message}`))
 
     return this.registrationView(registration)
+  }
+
+  /** Cancels a registration by id (organizer or attendee) or by the caller's email, freeing a confirmed seat for the waitlist. */
+  async cancelRegistration(
+    user: { id: string; email: string },
+    eventId: string,
+    registrationId?: string
+  ): Promise<RegistrationView> {
+    mustBeObjectId(eventId, "Event not found")
+    const event = await this.model.findById(eventId).lean<Lean<EventDoc>>()
+    mustExist(event, "Event not found")
+
+    let reg: Lean<RegistrationDoc> | null
+    if (registrationId) {
+      mustBeObjectId(registrationId, "Registration not found")
+      reg = await this.registrations.findOne({ _id: registrationId, eventId }).lean<Lean<RegistrationDoc>>()
+      mustExist(reg, "Registration not found")
+      // Only the event owner or the attendee who owns that email can cancel a specific registration.
+      mustBeAllowed(
+        String(event.ownerId) === user.id || reg.email.toLowerCase() === user.email.toLowerCase(),
+        "You cannot cancel this registration"
+      )
+    } else {
+      reg = await this.registrations
+        .findOne({ eventId, email: user.email.toLowerCase(), status: { $in: ["registered", "waitlist"] } })
+        .lean<Lean<RegistrationDoc>>()
+      mustExist(reg, "Registration not found")
+    }
+
+    mustBeFree(reg.status !== "cancelled", "Registration already cancelled")
+
+    // Guard against concurrent cancels on the same row so registeredCount is decremented at most once.
+    const updated = await this.registrations.updateOne(
+      { _id: reg._id, status: reg.status },
+      { $set: { status: "cancelled" } }
+    )
+    mustBeFree(updated.modifiedCount === 1, "Registration already cancelled")
+
+    // Only confirmed seats free up capacity; waitlisted cancellations leave registeredCount unchanged.
+    if (reg.status === "registered") {
+      await this.model.updateOne({ _id: eventId, registeredCount: { $gt: 0 } }, { $inc: { registeredCount: -1 } })
+      await this.promoteNextWaitlisted(eventId)
+    }
+
+    return this.registrationView({ ...reg, status: "cancelled" })
+  }
+
+  /** Atomically claims one open seat on a published event and promotes the oldest waitlisted person into it. */
+  private async promoteNextWaitlisted(eventId: string): Promise<boolean> {
+    // Claim the seat before touching any registration so parallel promotions cannot exceed capacity.
+    const seat = await this.model
+      .findOneAndUpdate(
+        { _id: eventId, status: "published", $expr: { $lt: ["$registeredCount", "$capacity"] } },
+        { $inc: { registeredCount: 1 } },
+        { new: true }
+      )
+      .lean<Lean<EventDoc>>()
+    if (!seat) return false
+
+    const promoted = await this.registrations
+      .findOneAndUpdate(
+        { eventId, status: "waitlist" },
+        { $set: { status: "registered" } },
+        { sort: { createdAt: 1 }, new: true }
+      )
+      .lean<Lean<RegistrationDoc>>()
+
+    if (!promoted) {
+      // Release the reserved seat when the waitlist is empty so registeredCount stays accurate.
+      await this.model.updateOne({ _id: eventId, registeredCount: { $gt: 0 } }, { $inc: { registeredCount: -1 } })
+      return false
+    }
+
+    // this.logger.debug(`promoted ${promoted.email} for event ${eventId}`)
+    this.mail
+      .sendNotice(
+        promoted.email,
+        `Registration: ${seat.title}`,
+        `A seat opened up and you are now registered for ${seat.title}.`,
+        `/events/${seat.slug}`,
+        "View event"
+      )
+      .catch((error: Error) => this.logger.error(`waitlist promotion email failed: ${error.message}`))
+    return true
   }
 
   async registrationsFor(userId: string, eventId: string): Promise<RegistrationView[]> {

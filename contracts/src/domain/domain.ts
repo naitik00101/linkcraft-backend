@@ -28,8 +28,11 @@ export const APPLICATION_STATUSES = [
   "rejected",
   "withdrawn",
 ] as const
-// "waitlist" is used when an event is at capacity.
-export const REGISTRATION_STATUSES =["registered", "waitlist"] as const
+// Lifecycle of one event registration:
+// "registered" holds a seat (counted in the event's registeredCount).
+// "waitlist" means the event was full; the oldest waitlisted person is moved to "registered" when a seat opens.
+// "cancelled" was cancelled by the person or the organizer. The row is kept for history and holds no seat.
+export const REGISTRATION_STATUSES = ["registered", "waitlist", "cancelled"] as const
 // Things a user can bookmark / things a user can report.
 export const SAVE_TARGETS =["listing", "event", "freelancer"] as const
 export const REPORT_TARGETS = ["listing", "event", "profile", "organization"] as const
@@ -222,6 +225,8 @@ const eventFields = {
   startsAt: z.coerce.date(),
   mode: z.enum(EVENT_MODES),
   category: requiredText(60, "Pick a category."),
+  // Seats. On edit the server also refuses a value below the people already registered,
+  // and raising it moves waitlisted people into the new seats.
   capacity: z.number().int().min(1).max(100_000),
   staffRoles: z.array(StaffRoleInputSchema).max(15),
   schedule: z.array(ScheduleItemSchema).max(30),
@@ -395,6 +400,10 @@ export interface ApplicationView {
   orgName: string
 }
 
+/**
+ * One registration as the organizer roster and the member "My events" page see it.
+ * createdAt is also the place in the waitlist queue: the oldest waitlisted row is promoted first.
+ */
 export interface RegistrationView {
   id: string
   name: string
