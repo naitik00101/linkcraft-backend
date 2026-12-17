@@ -239,6 +239,68 @@ describe("Domain flows (e2e)", () => {
     expect(after.body.data.staffRoles[0].filled).toBe(1)
   })
 
+  it("events: capacity bounds, registration cancel, and waitlist promotion", async () => {
+    const organizer = await account("Walt Waitlist", ["organizer"])
+    await organizer.agent.post("/api/orgs/me").send({ kind: "organizer", name: "Walt Events" }).expect(201)
+    const created = await organizer.agent
+      .post("/api/events")
+      .send({
+        title: "Waitlist Workshop",
+        about: "Hands-on",
+        startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+        mode: "on-site",
+        category: "Design",
+        capacity: 2,
+      })
+      .expect(201)
+    const { id, slug } = created.body.data
+    await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
+
+    const register = (name: string, email: string) =>
+      request(server).post(`/api/events/${id}/registrations`).send({ name, email }).expect(201)
+
+    const rMember = await register("Meera", member.email)
+    const rSecond = await register("Second", "second@x.com")
+    const rWait1 = await register("Wait1", "w1@x.com")
+    const rWait2 = await register("Wait2", "w2@x.com")
+    const rWait3 = await register("Wait3", "w3@x.com")
+
+    expect(rMember.body.data.status).toBe("registered")
+    expect(rSecond.body.data.status).toBe("registered")
+    expect(rWait1.body.data.status).toBe("waitlist")
+    expect(rWait2.body.data.status).toBe("waitlist")
+    expect(rWait3.body.data.status).toBe("waitlist")
+
+    // Lowering capacity below registeredCount must be rejected with 400.
+    await organizer.agent.patch(`/api/events/${id}`).send({ capacity: 1 }).expect(400)
+
+    // Attendee cancels their own registration -> oldest waitlisted (w1) is promoted.
+    await member.agent.post(`/api/events/${id}/registrations/cancel`).expect(200)
+    // Organizer cancels second@x.com by registrationId -> next oldest waitlisted (w2) is promoted.
+    await organizer.agent.post(`/api/events/${id}/registrations/${rSecond.body.data.id}/cancel`).expect(200)
+
+    const midRoster = await organizer.agent.get(`/api/events/${id}/registrations`).expect(200)
+    const byEmail = new Map(midRoster.body.data.map((r: { email: string; status: string }) => [r.email, r.status]))
+    expect(byEmail.get(member.email)).toBe("cancelled")
+    expect(byEmail.get("second@x.com")).toBe("cancelled")
+    expect(byEmail.get("w1@x.com")).toBe("registered")
+    expect(byEmail.get("w2@x.com")).toBe("registered")
+    expect(byEmail.get("w3@x.com")).toBe("waitlist")
+
+    // Raising capacity opens a new seat and promotes w3 from the waitlist.
+    const raised = await organizer.agent.patch(`/api/events/${id}`).send({ capacity: 3 }).expect(200)
+    expect(raised.body.data.registeredCount).toBe(3)
+
+    const finalRoster = await organizer.agent.get(`/api/events/${id}/registrations`).expect(200)
+    const w3 = finalRoster.body.data.find((r: { email: string }) => r.email === "w3@x.com")
+    expect(w3.status).toBe("registered")
+
+    const detail = await request(server).get(`/api/events/${slug}`).expect(200)
+    expect(detail.body.data.registeredCount).toBe(3)
+    expect(notices.some((n) => n.to === "w1@x.com")).toBe(true)
+    expect(notices.some((n) => n.to === "w3@x.com")).toBe(true)
+  })
+
   it("admin: verification queue, report removal and audit trail", async () => {
     const admin = await account("Ada Admin", ["member"])
     await users.addRole(admin.id, "admin")
