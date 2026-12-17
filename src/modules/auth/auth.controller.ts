@@ -1,5 +1,18 @@
 /**
  * HTTP layer for accounts and sessions. Cookies are set here; all rules live in AuthService.
+ *
+ * Every route is under /api/auth ("api" prefix from app.setup.ts + "auth" from @Controller).
+ *
+ * Request flow for each route:
+ *   browser → SameOriginGuard (CSRF) → ThrottlerGuard (rate limit) → JwtAuthGuard (skipped on @Public)
+ *   → RolesGuard → ZodValidationPipe (body/query checked against the contracts schemas)
+ *   → controller method → AuthService → ResponseInterceptor wraps it as { success, data, timestamp }.
+ *   Any error on the way → AllExceptionsFilter → { success: false, statusCode, message, ... }.
+ *
+ * Cookies written here (through AuthCookiesService):
+ *   lc_access  - access JWT, httpOnly, path "/"
+ *   lc_refresh - refresh JWT, httpOnly, path "/api/auth" (the browser only sends it to these routes)
+ *   lc_session - "1", readable by the frontend, only says "a session exists"
  */
 
 import {
@@ -40,8 +53,14 @@ import {
 import type { AuthResponse, MessageResponse } from "@linkcraft/contracts"
 
 
+// Throttle windows are in milliseconds (@nestjs/throttler v6 uses ms for ttl).
 const HOUR_MS = 60 * 60 * 1000
 
+/**
+ * Routes for sign-up, email verification, sign-in, token refresh, sign-out, profile and passwords.
+ * Registered in AuthModule.controllers. It holds no business rules: it reads cookies and headers,
+ * calls AuthService, and writes or clears cookies with AuthCookiesService.
+ */
 @Controller("auth")
 export class AuthController {
   constructor(
@@ -49,6 +68,13 @@ export class AuthController {
     private readonly cookies: AuthCookiesService
   ) {}
 
+  /**
+   * POST /api/auth/sign-up — public (no login needed).
+   * Throttle: 5 per hour per IP, to stop mass fake-account creation.
+   * Body: { name, email, password, roles[] } (SignUpSchema).
+   * Cookies: none. The user is signed in only after clicking the email link.
+   * Response: 201 { message }.
+   */
   @Public()
   @Throttle({ default: { limit: 5, ttl: HOUR_MS } })
   @Post("sign-up")
@@ -56,6 +82,16 @@ export class AuthController {
     return this.auth.signUp(body)
   }
 
+  /**
+   * GET /api/auth/verify-email?token=... — public.
+   * Throttle: global default (60 per minute per IP). The token is 64 random hex chars, so guessing is useless.
+   * Query: { token } (VerifyEmailSchema).
+   * Cookies: SETS lc_access, lc_refresh, lc_session (browser-session login, not "remember me").
+   * Response: 200 { message }.
+   *
+   * passthrough: true lets the method set cookies on the Express response and still return a value,
+   * so ResponseInterceptor keeps wrapping the result as usual.
+   */
   @Public()
   @Get("verify-email")
   async verifyEmail(
@@ -63,11 +99,21 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response
   ): Promise<MessageResponse> {
+    // User-Agent is saved on the session so the user can recognise their devices.
     const { message, session } = await this.auth.verifyEmail(query.token, req.get("user-agent"))
+    // Turn the new session into the three auth cookies on this response.
     this.cookies.set(res, session)
     return { message }
   }
 
+  /**
+   * POST /api/auth/resend-verification — public.
+   * Throttle: 3 per hour per IP (every call can send an email, so it is kept tight).
+   * Body: { email }.
+   * Cookies: none.
+   * Response: 200 { message }, always the same text so it cannot reveal which emails exist.
+   * @HttpCode(200) because nothing is created (Nest's default for POST is 201).
+   */
   @Public()
   @Throttle({ default: { limit: 3, ttl: HOUR_MS } })
   @Post("resend-verification")
@@ -76,6 +122,14 @@ export class AuthController {
     return this.auth.resendVerification(body.email)
   }
 
+  /**
+   * POST /api/auth/sign-in — public.
+   * Throttle: 10 per minute per IP, to slow down password guessing.
+   * Body: { email, password, remember? } (SignInSchema).
+   * Cookies: SETS lc_access, lc_refresh, lc_session. With remember=true they get an expiry date and
+   * survive a browser restart; without it they are session cookies.
+   * Response: 200 { user }. Tokens are never in the JSON body, only in httpOnly cookies.
+   */
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post("sign-in")
@@ -90,6 +144,16 @@ export class AuthController {
     return { user }
   }
 
+  /**
+   * POST /api/auth/refresh — public, because the access token is usually already expired when this
+   * runs; the refresh cookie is the proof instead.
+   * Throttle: global default (60 per minute per IP).
+   * Body: none. Reads the lc_refresh cookie (sent here because its path is /api/auth).
+   * Cookies: on success SETS fresh lc_access + lc_refresh + lc_session (unless another request already
+   * rotated the token; then cookies stay as they are). On ANY failure CLEARS all three cookies.
+   * Response: 200 { message } or 401 "Session expired".
+   * The frontend API client calls this once when a request gets a 401, then retries that request.
+   */
   @Public()
   @Post("refresh")
   @HttpCode(HttpStatus.OK)
@@ -99,14 +163,25 @@ export class AuthController {
   ): Promise<MessageResponse> {
     try {
       const session = await this.auth.refresh(req.cookies[AUTH_COOKIES.refresh])
+      // null = grace window or lost race; the browser already holds the newest cookies.
       if (session) this.cookies.set(res, session)
       return { message: "Session refreshed" }
     } catch (error) {
+      // console.debug("[auth] refresh failed, clearing cookies:", (error as Error).message)
+      // Clear cookies first so a dead session stops sending a useless refresh cookie,
+      // then rethrow so AllExceptionsFilter still sends the 401 to the client.
       this.cookies.clear(res)
       throw error
     }
   }
 
+  /**
+   * POST /api/auth/sign-out — public, so a user whose access token already expired can still sign out.
+   * Throttle: global default.
+   * Body: none. Reads lc_refresh to know which session row to delete.
+   * Cookies: always CLEARS lc_access, lc_refresh, lc_session.
+   * Response: 200 { message }. Never fails because of a bad or missing cookie.
+   */
   @Public()
   @Post("sign-out")
   @HttpCode(HttpStatus.OK)
@@ -119,11 +194,25 @@ export class AuthController {
     return { message: "Signed out" }
   }
 
+  /**
+   * GET /api/auth/me — signed-in only (no @Public, so JwtAuthGuard needs a valid lc_access cookie).
+   * Throttle: global default.
+   * Cookies: none changed.
+   * Response: 200 AuthUser, read fresh from the database (not from the token).
+   * The frontend calls it on load to learn who is signed in.
+   */
   @Get("me")
   me(@CurrentUser("id") userId: string) {
     return this.auth.getProfile(userId)
   }
 
+  /**
+   * POST /api/auth/forgot-password — public.
+   * Throttle: 3 per hour per IP (every call can send an email).
+   * Body: { email }.
+   * Cookies: none.
+   * Response: 200 { message }, the same text whether or not the email exists.
+   */
   @Public()
   @Throttle({ default: { limit: 3, ttl: HOUR_MS } })
   @Post("forgot-password")
@@ -132,6 +221,14 @@ export class AuthController {
     return this.auth.forgotPassword(body)
   }
 
+  /**
+   * POST /api/auth/reset-password — public (the user is locked out, so they cannot be signed in).
+   * Throttle: 5 per 10 minutes per IP, to slow down guessing of reset tokens.
+   * Body: { token, password }.
+   * Cookies: none set. Every session of the user is deleted in the database, so other devices are
+   * signed out on their next request.
+   * Response: 200 { message }.
+   */
   @Public()
   @Throttle({ default: { limit: 5, ttl: 10 * 60_000 } })
   @Post("reset-password")
@@ -140,9 +237,17 @@ export class AuthController {
     return this.auth.resetPassword(body)
   }
 
+  /**
+   * POST /api/auth/change-password — signed-in only.
+   * Throttle: global default.
+   * Body: { currentPassword, newPassword }.
+   * Cookies: none changed. This device keeps its session; all other sessions are deleted.
+   * Response: 200 { message }, or 400 when currentPassword is wrong.
+   */
   @Post("change-password")
   @HttpCode(HttpStatus.OK)
   changePassword(@CurrentUser() user: AuthenticatedUser, @Body() body: ChangePasswordBody) {
+    // user.sessionId comes from the token's sid claim, so the service knows which session to keep.
     return this.auth.changePassword(user.id, user.sessionId, body)
   }
 }
