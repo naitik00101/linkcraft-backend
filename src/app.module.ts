@@ -29,12 +29,14 @@ import { ProfilesModule } from "./modules/profiles/profiles.module"
 
 @Module({
   imports: [
+    // Load .env once at startup and fail fast if any required variable is missing or malformed.
     ConfigModule.forRoot({
       isGlobal: true,
       cache: true,
       envFilePath: [".env"],
       validate: validateEnv,
     }),
+    // Wait up to 10s for MongoDB so startup fails clearly instead of hanging indefinitely.
     MongooseModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService<Env, true>) => ({
@@ -42,6 +44,7 @@ import { ProfilesModule } from "./modules/profiles/profiles.module"
         serverSelectionTimeoutMS: 10_000,
       }),
     }),
+    // Cap each client at 60 requests per minute in normal environments; disabled in tests so suites don't flake.
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService<Env, true>) => ({
@@ -61,6 +64,7 @@ import { ProfilesModule } from "./modules/profiles/profiles.module"
   ],
   controllers: [HealthController],
   // Global pipes, filters and guards. They run for every route unless a route opts out (e.g. @Public()).
+  // Guard order is deliberate: reject cross-site requests before rate-limiting, authenticate before checking roles.
   providers: [
     { provide: APP_PIPE, useClass: ZodValidationPipe },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

@@ -1,3 +1,7 @@
+/**
+ * Wires authentication: Passport JWT strategy, session persistence, cookies, and auth endpoints.
+ */
+
 import { Module } from "@nestjs/common"
 
 import { JwtModule } from "@nestjs/jwt"
@@ -27,6 +31,7 @@ import { JwtStrategy } from "./strategies/jwt.strategy"
 @Module({
   imports: [
     PassportModule.register({ defaultStrategy: "jwt" }),
+    // Secrets and TTLs are passed per-call in AuthService because access and refresh tokens use different keys.
     JwtModule.register({}),
     MongooseModule.forFeature([{ name: Session.name, schema: SessionSchema }]),
     UsersModule,

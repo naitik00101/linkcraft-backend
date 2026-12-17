@@ -47,6 +47,7 @@ export class SessionsRepository {
     nextHash: string,
     expiresAt: Date
   ): Promise<SessionDocument | null> {
+    // console.debug("[SessionsRepository.rotate] rotating session:", id)
     return this.model
       .findOneAndUpdate(
         { _id: id, refreshTokenHash: currentHash },
@@ -63,10 +64,12 @@ export class SessionsRepository {
       .exec()
   }
 
+  /** Delete a single session (sign out current device), scoped by userId to prevent cross-user deletion. */
   deleteOne(id: string, userId: string) {
     return this.model.deleteOne({ _id: id, userId }).exec()
   }
 
+  /** Sign out all devices for a user, optionally keeping the current session alive. */
   deleteAllForUser(userId: string, exceptId?: string) {
     const filter = exceptId ? { userId, _id: { $ne: exceptId } } : { userId }
     return this.model.deleteMany(filter).exec()

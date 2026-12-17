@@ -42,11 +42,13 @@ export class JwtStrategy extends PassportStrategy(Strategy, "jwt") {
     })
   }
 
+  /** Verify both the user record and the backing session are still active in MongoDB. */
   async validate(payload: JwtPayload): Promise<AuthenticatedUser> {
     const [user, sessionActive] = await Promise.all([
       this.users.findById(payload.sub),
       this.sessions.isActive(payload.sid, payload.sub),
     ])
+    // console.debug("[JwtStrategy.validate] sub:", payload.sub, "userFound:", Boolean(user), "sessionActive:", sessionActive)
     if (!user || !sessionActive) throw new UnauthorizedException()
     return { id: user.id, email: user.email, roles: user.roles, sessionId: payload.sid }
   }

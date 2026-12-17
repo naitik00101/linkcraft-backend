@@ -18,24 +18,28 @@ import { AdminService } from "./admin.service"
 export class AdminController {
   constructor(private readonly admin: AdminService) {}
 
+  /** Open to any signed-in user (no @Roles('admin')) so members can flag abusive listings or orgs. */
   @Post("reports")
   @HttpCode(200)
   report(@CurrentUser("id") userId: string, @Body() body: ReportBody) {
     return this.admin.report(userId, body)
   }
 
+  /** Dashboard summary counts for the admin panel. */
   @Roles("admin")
   @Get("admin/overview")
   overview() {
     return this.admin.overview()
   }
 
+  /** Lists organizations awaiting manual verification review. */
   @Roles("admin")
   @Get("admin/verifications")
   verifications() {
     return this.admin.verifications()
   }
 
+  /** Marks an organization as verified and records an audit entry under the acting admin. */
   @Roles("admin")
   @Post("admin/orgs/:id/verify")
   @HttpCode(200)
@@ -43,6 +47,7 @@ export class AdminController {
     return this.admin.decideOrg(adminId, id, true)
   }
 
+  /** Rejects an organization verification request and records an audit entry. */
   @Roles("admin")
   @Post("admin/orgs/:id/reject")
   @HttpCode(200)

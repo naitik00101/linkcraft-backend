@@ -48,6 +48,7 @@ const models = MongooseModule.forFeature([
 @Module({
   imports: [models, UsersModule, MailModule],
   providers: [NotificationsService],
+  // Export both the Mongoose models and NotificationsService so every feature module can use them directly.
   exports: [models, NotificationsService],
 })
 export class DomainModule {}

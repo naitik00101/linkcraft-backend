@@ -25,11 +25,13 @@ export class SameOriginGuard implements CanActivate {
     this.allowedOrigins = new Set(config.get("ALLOWED_ORIGINS", { infer: true }))
   }
 
+  /** Allow read-only HTTP methods, then verify Origin/Sec-Fetch-Site and JSON content-type on mutations. */
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<Request>()
     if (SAFE_METHODS.has(request.method)) return true
 
     const origin = request.headers.origin
+    // console.debug("[SameOriginGuard]", request.method, request.url, { origin, secFetchSite: request.headers["sec-fetch-site"], contentType: request.headers["content-type"] })
     if (origin && !this.allowedOrigins.has(origin)) {
       throw new ForbiddenException("Cross-site request blocked")
     }
@@ -39,6 +41,7 @@ export class SameOriginGuard implements CanActivate {
       throw new ForbiddenException("Cross-site request blocked")
     }
 
+    // Reject form-encoded or text/plain bodies so simple cross-site HTML forms cannot trigger mutations.
     const contentType = request.headers["content-type"]
     if (contentType && !contentType.startsWith("application/json")) {
       throw new UnsupportedMediaTypeException("Send the request body as JSON")

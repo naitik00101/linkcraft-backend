@@ -20,6 +20,7 @@ import type { AuthenticatedUser } from "../interfaces/authenticated-user.interfa
 export class RolesGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
 
+  /** Allow through if no @Roles() metadata is set; otherwise require at least one matching role. */
   canActivate(context: ExecutionContext): boolean {
     const required = this.reflector.getAllAndOverride<UserRole[] | undefined>(
       ROLES_KEY,
@@ -30,6 +31,7 @@ export class RolesGuard implements CanActivate {
     const user = context.switchToHttp().getRequest<Request>().user as
       | AuthenticatedUser
       | undefined
+    // console.debug("[RolesGuard] required:", required, "userRoles:", user?.roles)
     if (!user?.roles.some((role) => required.includes(role))) {
       throw new ForbiddenException("Your account does not have access to this resource")
     }

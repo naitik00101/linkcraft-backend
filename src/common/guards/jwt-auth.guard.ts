@@ -14,11 +14,13 @@ export class JwtAuthGuard extends AuthGuard("jwt") {
     super()
   }
 
+  /** Skip JWT verification on @Public() routes; otherwise delegate to Passport's 'jwt' strategy. */
   canActivate(context: ExecutionContext) {
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       context.getHandler(),
       context.getClass(),
     ])
+    // console.debug("[JwtAuthGuard] isPublic:", isPublic, "handler:", context.getHandler().name)
     return isPublic ? true : super.canActivate(context)
   }
 }

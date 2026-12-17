@@ -1,3 +1,7 @@
+/**
+ * Mongoose schema for login sessions. Each document tracks one device's refresh token hash and expiry.
+ */
+
 import { Prop, Schema, SchemaFactory } from "@nestjs/mongoose"
 
 import { HydratedDocument, SchemaTypes, Types } from "mongoose"
@@ -11,6 +15,7 @@ export class Session {
   @Prop({ required: true })
   refreshTokenHash!: string
 
+  // Kept briefly after rotation so replay detection can spot stolen/reused refresh tokens.
   @Prop()
   previousTokenHash?: string
 
@@ -23,6 +28,7 @@ export class Session {
   @Prop()
   userAgent?: string
 
+  // MongoDB TTL index (expires: 0) deletes the document automatically once expiresAt is reached.
   @Prop({ required: true, expires: 0 })
   expiresAt!: Date
 }
