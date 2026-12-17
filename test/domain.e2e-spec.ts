@@ -1,0 +1,327 @@
+process.env.NODE_ENV = "test"
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/linkcraft_domain_e2e"
+process.env.JWT_ACCESS_SECRET = "e2e-access-secret-at-least-32-characters"
+process.env.JWT_REFRESH_SECRET = "e2e-refresh-secret-at-least-32-characters"
+process.env.FRONTEND_URL = "http://localhost:3000"
+process.env.ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
+process.env.BCRYPT_ROUNDS = "4"
+
+import { getConnectionToken } from "@nestjs/mongoose"
+import type { NestExpressApplication } from "@nestjs/platform-express"
+import { Test } from "@nestjs/testing"
+import { Connection } from "mongoose"
+import request from "supertest"
+
+import { AppModule } from "../src/app.module"
+import { setupApp } from "../src/app.setup"
+import { MailService } from "../src/modules/mail/mail.service"
+import { UsersRepository } from "../src/modules/users/users.repository"
+
+const tokens = new Map<string, string>()
+const notices: { to: string; subject: string }[] = []
+const mailStub = {
+  sendVerificationEmail: async (email: string, _name: string, token: string) => {
+    tokens.set(email, token)
+  },
+  sendPasswordResetEmail: async () => undefined,
+  sendNotice: async (to: string, subject: string) => {
+    notices.push({ to, subject })
+  },
+}
+
+type Agent = ReturnType<typeof request.agent>
+
+// Business flows end to end: profiles, orgs, listings, applications and status rules, messages, saves, events/registrations and admin moderation.
+describe("Domain flows (e2e)", () => {
+  let app: NestExpressApplication
+  let server: ReturnType<NestExpressApplication["getHttpServer"]>
+  let users: UsersRepository
+
+  async function account(name: string, roles: string[]): Promise<{ agent: Agent; id: string; email: string }> {
+    const email = `${name.toLowerCase().replace(/\W/g, "")}@example.com`
+    await request(server).post("/api/auth/sign-up").send({ name, email, password: "Str0ng!Pass", roles }).expect(201)
+    await request(server).get(`/api/auth/verify-email?token=${tokens.get(email)}`).expect(200)
+    const agent = request.agent(server)
+    await agent.post("/api/auth/sign-in").send({ email, password: "Str0ng!Pass" }).expect(200)
+    const me = await agent.get("/api/auth/me").expect(200)
+    return { agent, id: me.body.data.id, email }
+  }
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MailService)
+      .useValue(mailStub)
+      .compile()
+    app = moduleRef.createNestApplication<NestExpressApplication>()
+    setupApp(app)
+    await app.init()
+    await app.get<Connection>(getConnectionToken()).dropDatabase()
+    await app.get<Connection>(getConnectionToken()).syncIndexes()
+    server = app.getHttpServer()
+    users = app.get(UsersRepository)
+  })
+
+  afterAll(async () => {
+    await app.get<Connection>(getConnectionToken()).dropDatabase()
+    await app.close()
+  })
+
+  let company: Awaited<ReturnType<typeof account>>
+  let member: Awaited<ReturnType<typeof account>>
+  let stranger: Awaited<ReturnType<typeof account>>
+  let listingId = ""
+  let applicationId = ""
+
+  it("profiles: created on first read, completeness rises, freelancer list is public", async () => {
+    member = await account("Meera Member", ["member", "freelancer"])
+    const first = await member.agent.get("/api/profiles/me").expect(200)
+    expect(first.body.data.completeness).toBe(0)
+
+    await member.agent
+      .patch("/api/profiles/me")
+      .send({ headline: "Brand designer", about: "I design", category: "Design", skills: ["Figma"], city: "Pune" })
+      .expect(200)
+    const mine = await member.agent.get("/api/profiles/me").expect(200)
+    expect(mine.body.data.completeness).toBeGreaterThan(0)
+
+    const list = await request(server).get("/api/freelancers?q=figma").expect(200)
+    expect(list.body.data.total).toBe(1)
+    expect(JSON.stringify(list.body)).not.toContain("meeramember@example.com")
+    await request(server).get(`/api/freelancers/${mine.body.data.slug}`).expect(200)
+  })
+
+  it("requires the role to create a company page and rejects unknown fields", async () => {
+    stranger = await account("Sam Stranger", ["member"])
+    await stranger.agent
+      .post("/api/orgs/me")
+      .send({ kind: "company", name: "Nope Inc" })
+      .expect(403)
+    await stranger.agent.post("/api/me/roles").send({ role: "admin" }).expect(400)
+  })
+
+  it("company posts a listing that is searchable and shows on its public page", async () => {
+    company = await account("Acme Owner", ["company"])
+    await company.agent
+      .post("/api/listings")
+      .send({ type: "job", title: "X", description: "d", mode: "remote", category: "Design" })
+      .expect(403)
+
+    const org = await company.agent
+      .post("/api/orgs/me")
+      .send({ kind: "company", name: "Acme Studio", about: "We make things", website: "https://acme.example" })
+      .expect(201)
+    await company.agent.post("/api/orgs/me").send({ kind: "company", name: "Acme Two" }).expect(409)
+
+    const created = await company.agent
+      .post("/api/listings")
+      .send({ type: "job", title: "Senior Designer", description: "Design things", mode: "remote", level: "senior", category: "Design", city: "Pune" })
+      .expect(201)
+    listingId = created.body.data.id
+
+    const hit = await request(server).get("/api/listings?q=design&mode=remote").expect(200)
+    expect(hit.body.data.items.map((l: { id: string }) => l.id)).toContain(listingId)
+    const miss = await request(server).get("/api/listings?mode=on-site").expect(200)
+    expect(miss.body.data.total).toBe(0)
+
+    const page = await request(server).get(`/api/companies/${org.body.data.slug}`).expect(200)
+    expect(page.body.data.listings).toHaveLength(1)
+  })
+
+  it("applicant applies once, owner cannot apply, only owner moves status", async () => {
+    await company.agent.post(`/api/listings/${listingId}/applications`).send({}).expect(403)
+
+    const applied = await member.agent
+      .post(`/api/listings/${listingId}/applications`)
+      .send({ note: "Hire me", links: ["https://me.example"] })
+      .expect(201)
+    applicationId = applied.body.data.id
+    expect(applied.body.data.status).toBe("applied")
+    await member.agent.post(`/api/listings/${listingId}/applications`).send({}).expect(409)
+
+    await member.agent.patch(`/api/applications/${applicationId}/status`).send({ status: "shortlisted" }).expect(403)
+    await stranger.agent.patch(`/api/applications/${applicationId}/status`).send({ status: "shortlisted" }).expect(403)
+
+    const moved = await company.agent
+      .patch(`/api/applications/${applicationId}/status`)
+      .send({ status: "shortlisted" })
+      .expect(200)
+    expect(moved.body.data.history.map((h: { status: string }) => h.status)).toEqual(["applied", "shortlisted"])
+    expect(notices.some((n) => n.to === member.email)).toBe(true)
+
+    const alerts = await member.agent.get("/api/me/notifications").expect(200)
+    expect(alerts.body.data.unread).toBeGreaterThan(0)
+
+    const received = await company.agent.get("/api/me/received-applications").expect(200)
+    expect(received.body.data.total).toBe(1)
+    const mine = await member.agent.get("/api/me/applications?status=shortlisted").expect(200)
+    expect(mine.body.data.total).toBe(1)
+  })
+
+  it("PATCH only changes the fields that were sent", async () => {
+    await company.agent.patch(`/api/listings/${listingId}`).send({ title: "Lead Designer" }).expect(200)
+    const after = await request(server).get(`/api/listings/${listingId}`).expect(200)
+    expect(after.body.data).toMatchObject({ title: "Lead Designer", level: "senior", city: "Pune" })
+    await stranger.agent.patch(`/api/listings/${listingId}`).send({ title: "Hijack" }).expect(403)
+  })
+
+  it("final states never change and withdraw only works for the applicant", async () => {
+    await company.agent.patch(`/api/applications/${applicationId}/status`).send({ status: "hired" }).expect(200)
+    await company.agent.patch(`/api/applications/${applicationId}/status`).send({ status: "rejected" }).expect(409)
+    await member.agent.post(`/api/applications/${applicationId}/withdraw`).expect(409)
+    await company.agent.post(`/api/applications/${applicationId}/withdraw`).expect(403)
+  })
+
+  it("messages stay between the two sides of an application", async () => {
+    await stranger.agent.get(`/api/applications/${applicationId}/messages`).expect(403)
+    await stranger.agent.post(`/api/applications/${applicationId}/messages`).send({ text: "spam" }).expect(403)
+    await company.agent.post(`/api/applications/${applicationId}/messages`).send({ text: "Welcome aboard" }).expect(201)
+    const thread = await member.agent.get(`/api/applications/${applicationId}/messages`).expect(200)
+    expect(thread.body.data).toHaveLength(1)
+    expect(thread.body.data[0]).toMatchObject({ fromMe: false, text: "Welcome aboard" })
+    const threads = await member.agent.get("/api/me/threads").expect(200)
+    expect(threads.body.data[0].lastMessage).toBe("Welcome aboard")
+  })
+
+  it("saves toggle and list with titles", async () => {
+    await member.agent.post("/api/saves").send({ targetType: "listing", targetId: listingId }).expect(200)
+    await member.agent.post("/api/saves").send({ targetType: "listing", targetId: listingId }).expect(200)
+    const saved = await member.agent.get("/api/me/saves").expect(200)
+    expect(saved.body.data).toHaveLength(1)
+    expect(saved.body.data[0].title).toBe("Lead Designer")
+    await member.agent.delete(`/api/saves?targetType=listing&targetId=${listingId}`).expect(200)
+    expect((await member.agent.get("/api/me/saves")).body.data).toHaveLength(0)
+  })
+
+  it("events: publish, seat-safe registration with waitlist, staff roles fill up", async () => {
+    const organizer = await account("Olive Organizer", ["organizer"])
+    await organizer.agent.post("/api/orgs/me").send({ kind: "organizer", name: "Olive Events" }).expect(201)
+    const event = await organizer.agent
+      .post("/api/events")
+      .send({
+        title: "Design Meetup",
+        about: "Talks",
+        startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+        mode: "on-site",
+        category: "Design",
+        capacity: 2,
+        city: "Pune",
+        staffRoles: [{ role: "Volunteer", slots: 1 }],
+      })
+      .expect(201)
+    const { id, slug } = event.body.data
+    await organizer.agent.patch(`/api/events/${id}`).send({ title: "Design Meetup 2" }).expect(200)
+    const mine = await organizer.agent.get("/api/me/events").expect(200)
+    expect(mine.body.data[0]).toMatchObject({ title: "Design Meetup 2" })
+    expect(mine.body.data[0].staffRoles).toHaveLength(1)
+    expect((await request(server).get(`/api/events/${slug}`)).status).toBe(404)
+    await stranger.agent.post(`/api/events/${id}/publish`).expect(403)
+    await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
+
+    const register = (email: string) =>
+      request(server).post(`/api/events/${id}/registrations`).send({ name: "Guest", email })
+    const results = await Promise.all(["a@x.com", "b@x.com", "c@x.com"].map((e) => register(e)))
+    const statuses = results.map((r) => r.body.data?.status).sort()
+    expect(statuses).toEqual(["registered", "registered", "waitlist"])
+    await register("a@x.com").expect(409)
+
+    const detail = await request(server).get(`/api/events/${slug}`).expect(200)
+    expect(detail.body.data.registeredCount).toBe(2)
+    const roster = await organizer.agent.get(`/api/events/${id}/registrations`).expect(200)
+    expect(roster.body.data).toHaveLength(3)
+    await member.agent.get(`/api/events/${id}/registrations`).expect(403)
+
+    const roleId = detail.body.data.staffRoles[0].id
+    const first = await member.agent.post(`/api/events/${id}/roles/${roleId}/applications`).send({}).expect(201)
+    const second = await stranger.agent.post(`/api/events/${id}/roles/${roleId}/applications`).send({}).expect(201)
+    await organizer.agent.patch(`/api/applications/${first.body.data.id}/status`).send({ status: "hired" }).expect(200)
+    await organizer.agent.patch(`/api/applications/${second.body.data.id}/status`).send({ status: "hired" }).expect(409)
+    const after = await request(server).get(`/api/events/${slug}`).expect(200)
+    expect(after.body.data.staffRoles[0].filled).toBe(1)
+  })
+
+  it("admin: verification queue, report removal and audit trail", async () => {
+    const admin = await account("Ada Admin", ["member"])
+    await users.addRole(admin.id, "admin")
+
+    await company.agent.post("/api/orgs/me/verification?kind=company").expect(200)
+    await company.agent.get("/api/admin/verifications").expect(403)
+    const queue = await admin.agent.get("/api/admin/verifications").expect(200)
+    expect(queue.body.data).toHaveLength(1)
+    await admin.agent.post(`/api/admin/orgs/${queue.body.data[0].id}/verify`).expect(200)
+    const org = await company.agent.get("/api/orgs/me?kind=company").expect(200)
+    expect(org.body.data.trust).toBe("verified")
+
+    await stranger.agent
+      .post("/api/reports")
+      .send({ targetType: "listing", targetId: "0".repeat(24), reason: "Ghost" })
+      .expect(404)
+    await stranger.agent.post("/api/reports").send({ targetType: "listing", targetId: listingId, reason: "Scam" }).expect(200)
+    await stranger.agent.post("/api/reports").send({ targetType: "listing", targetId: listingId, reason: "Scam" }).expect(409)
+    const reports = await admin.agent.get("/api/admin/reports?status=open").expect(200)
+    await admin.agent
+      .post(`/api/admin/reports/${reports.body.data.items[0].id}/resolve`)
+      .send({ action: "remove", note: "Scam listing" })
+      .expect(200)
+    await request(server).get(`/api/listings/${listingId}`).expect(404)
+
+    const audit = await admin.agent.get("/api/admin/audit").expect(200)
+    expect(audit.body.data.items.map((a: { action: string }) => a.action)).toEqual(
+      expect.arrayContaining(["org.verify", "report.remove"])
+    )
+    await member.agent.get("/api/admin/audit").expect(403)
+  })
+
+  it("cancelled events cannot be published, edited or registered for; past events take no sign-ups", async () => {
+    const organizer = await account("Cora Canceller", ["organizer"])
+    await organizer.agent.post("/api/orgs/me").send({ kind: "organizer", name: "Cora Events" }).expect(201)
+    const body = {
+      title: "Short Lived",
+      about: "Talks",
+      mode: "on-site",
+      category: "Design",
+      capacity: 5,
+    }
+    const make = (startsAt: Date) =>
+      organizer.agent.post("/api/events").send({ ...body, startsAt: startsAt.toISOString() }).expect(201)
+    const future = await make(new Date(Date.now() + 5 * 86_400_000))
+    const id = future.body.data.id
+    await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
+    await organizer.agent.post(`/api/events/${id}/cancel`).expect(200)
+    await organizer.agent.post(`/api/events/${id}/cancel`).expect(409)
+    await organizer.agent.post(`/api/events/${id}/publish`).expect(409)
+    await organizer.agent.patch(`/api/events/${id}`).send({ title: "Zombie" }).expect(409)
+    await request(server).post(`/api/events/${id}/registrations`).send({ name: "G", email: "late@x.com" }).expect(404)
+
+    const past = await make(new Date(Date.now() - 86_400_000))
+    await organizer.agent.post(`/api/events/${past.body.data.id}/publish`).expect(200)
+    await request(server)
+      .post(`/api/events/${past.body.data.id}/registrations`)
+      .send({ name: "G", email: "late@x.com" })
+      .expect(400)
+  })
+
+  it("saves and reports reject removed or unknown items", async () => {
+    const owner = await account("Rita Remover", ["company"])
+    await owner.agent.post("/api/orgs/me").send({ kind: "company", name: "Rita Co" }).expect(201)
+    const listing = await owner.agent
+      .post("/api/listings")
+      .send({ type: "job", title: "Temp", description: "Short job", mode: "remote", category: "Design" })
+      .expect(201)
+    const target = listing.body.data.id
+    await stranger.agent.post("/api/saves").send({ targetType: "listing", targetId: "1".repeat(24) }).expect(404)
+    await stranger.agent.post("/api/saves").send({ targetType: "listing", targetId: target }).expect(200)
+
+    const admin = await account("Rex Admin", ["member"])
+    await users.addRole(admin.id, "admin")
+    await admin.agent.post(`/api/admin/listings/${target}/remove`).expect(200)
+    await stranger.agent.post("/api/saves").send({ targetType: "listing", targetId: target }).expect(404)
+    await stranger.agent.post("/api/reports").send({ targetType: "listing", targetId: target, reason: "Late" }).expect(404)
+    await stranger.agent.post("/api/reports").send({ targetType: "listing", targetId: "zzzzzzzzzzzzzzzzzzzzzzzz", reason: "Bad" }).expect(404)
+  })
+
+  it("signed-out visitors cannot use private endpoints", async () => {
+    for (const path of ["/api/me/applications", "/api/me/saves", "/api/profiles/me", "/api/me/overview"]) {
+      await request(server).get(path).expect(401)
+    }
+  })
+})

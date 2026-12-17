@@ -1,0 +1,285 @@
+process.env.NODE_ENV = "test"
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/linkcraft_e2e"
+process.env.JWT_ACCESS_SECRET = "e2e-access-secret-at-least-32-characters"
+process.env.JWT_REFRESH_SECRET = "e2e-refresh-secret-at-least-32-characters"
+process.env.FRONTEND_URL = "http://localhost:3000"
+process.env.ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
+process.env.BCRYPT_ROUNDS = "4"
+
+import { getConnectionToken } from "@nestjs/mongoose"
+import type { NestExpressApplication } from "@nestjs/platform-express"
+import { Test } from "@nestjs/testing"
+import { Connection } from "mongoose"
+import request from "supertest"
+import { AUTH_COOKIES } from "@linkcraft/contracts"
+
+import { AppModule } from "../src/app.module"
+import { setupApp } from "../src/app.setup"
+import { MailService } from "../src/modules/mail/mail.service"
+
+const mailbox = { verification: "", reset: "" }
+const mailStub = {
+  sendVerificationEmail: async (_email: string, _name: string, token: string) => {
+    mailbox.verification = token
+  },
+  sendPasswordResetEmail: async (_email: string, token: string) => {
+    mailbox.reset = token
+  },
+}
+
+const credentials = {
+  name: "Aarav Sharma",
+  email: "Aarav@Example.com",
+  password: "Str0ng!Pass",
+  roles: ["member", "freelancer"],
+}
+
+function setCookie(res: request.Response, name: string): string | undefined {
+  const raw = res.headers["set-cookie"] as unknown as string[] | undefined
+  return raw?.find((cookie) => cookie.startsWith(`${name}=`))
+}
+
+function cookieValue(res: request.Response, name: string): string {
+  return setCookie(res, name)?.split(";")[0].slice(name.length + 1) ?? ""
+}
+
+// Auth flow end to end: signup, verification, cookies, refresh-token rotation, password change/reset and CSRF/error hygiene.
+describe("Auth (e2e)", () => {
+  let app: NestExpressApplication
+  let server: ReturnType<NestExpressApplication["getHttpServer"]>
+  let password = credentials.password
+
+  const signIn = (agent: ReturnType<typeof request.agent>, remember = false) =>
+    agent
+      .post("/api/auth/sign-in")
+      .send({ email: credentials.email, password, remember })
+      .expect(200)
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MailService)
+      .useValue(mailStub)
+      .compile()
+    app = moduleRef.createNestApplication<NestExpressApplication>()
+    setupApp(app)
+    await app.init()
+    await app.get<Connection>(getConnectionToken()).dropDatabase()
+    server = app.getHttpServer()
+  })
+
+  afterAll(async () => {
+    await app.get<Connection>(getConnectionToken()).dropDatabase()
+    await app.close()
+  })
+
+  it("GET /api/health reports the database", async () => {
+    const res = await request(server).get("/api/health").expect(200)
+    expect(res.body).toMatchObject({ success: true, data: { status: "ok", database: "up" } })
+  })
+
+  it("rejects an invalid sign-up with field errors", async () => {
+    const res = await request(server)
+      .post("/api/auth/sign-up")
+      .send({ name: "", email: "nope", password: "weak", roles: [] })
+      .expect(400)
+    const paths = res.body.errors.map((e: { path: string }) => e.path)
+    expect(paths).toEqual(expect.arrayContaining(["name", "email", "password", "roles"]))
+  })
+
+  it("rejects the admin role at sign-up", async () => {
+    await request(server)
+      .post("/api/auth/sign-up")
+      .send({ ...credentials, roles: ["admin"] })
+      .expect(400)
+  })
+
+  it("signs up, blocks login until verified, then verifies once", async () => {
+    await request(server).post("/api/auth/sign-up").send(credentials).expect(201)
+    expect(mailbox.verification).toHaveLength(64)
+    await request(server).post("/api/auth/sign-up").send(credentials).expect(409)
+    await request(server)
+      .post("/api/auth/sign-in")
+      .send({ email: credentials.email, password })
+      .expect(403)
+    await request(server)
+      .get("/api/auth/verify-email")
+      .query({ token: mailbox.verification })
+      .expect(200)
+    await request(server)
+      .get("/api/auth/verify-email")
+      .query({ token: mailbox.verification })
+      .expect(400)
+  })
+
+  it("rejects wrong credentials without revealing which part", async () => {
+    const wrongPassword = await request(server)
+      .post("/api/auth/sign-in")
+      .send({ email: credentials.email, password: "Wrong!Pass1" })
+      .expect(401)
+    const unknownUser = await request(server)
+      .post("/api/auth/sign-in")
+      .send({ email: "ghost@example.com", password: "Wrong!Pass1" })
+      .expect(401)
+    expect(wrongPassword.body.message).toBe(unknownUser.body.message)
+  })
+
+  it("signs in with httpOnly cookies and never returns tokens in the body", async () => {
+    const agent = request.agent(server)
+    const res = await signIn(agent)
+
+    expect(res.body.data.user).toMatchObject({
+      email: "aarav@example.com",
+      roles: ["member", "freelancer"],
+    })
+    expect(res.body.data.tokens).toBeUndefined()
+    expect(JSON.stringify(res.body)).not.toContain(cookieValue(res, AUTH_COOKIES.access))
+
+    const access = setCookie(res, AUTH_COOKIES.access)
+    const refresh = setCookie(res, AUTH_COOKIES.refresh)
+    const session = setCookie(res, AUTH_COOKIES.session)
+    expect(access).toMatch(/HttpOnly/)
+    expect(access).toMatch(/SameSite=Lax/)
+    expect(access).not.toMatch(/Expires=/)
+    expect(refresh).toMatch(/Path=\/api\/auth/)
+    expect(refresh).toMatch(/HttpOnly/)
+    expect(refresh).not.toMatch(/Expires=/)
+    expect(session).not.toMatch(/HttpOnly/)
+
+    await agent.get("/api/auth/me").expect(200)
+    await request(server).get("/api/auth/me").expect(401)
+  })
+
+  it("keeps the session for 30 days when asked to remember", async () => {
+    const res = await signIn(request.agent(server), true)
+    expect(setCookie(res, AUTH_COOKIES.access)).toMatch(/Max-Age=900/)
+    const expires = setCookie(res, AUTH_COOKIES.refresh)?.match(/Expires=([^;]+)/)?.[1]
+    const days = (Date.parse(expires ?? "") - Date.now()) / 86_400_000
+    expect(days).toBeGreaterThan(29)
+    expect(days).toBeLessThanOrEqual(30)
+  })
+
+  it("rotates refresh tokens and ends the session when an old one is replayed", async () => {
+    const agent = request.agent(server)
+    const first = cookieValue(await signIn(agent), AUTH_COOKIES.refresh)
+
+    const second = await agent.post("/api/auth/refresh").expect(200)
+    expect(cookieValue(second, AUTH_COOKIES.refresh)).not.toBe(first)
+    await agent.post("/api/auth/refresh").expect(200)
+
+    await request(server)
+      .post("/api/auth/refresh")
+      .set("Cookie", `${AUTH_COOKIES.refresh}=${first}`)
+      .expect(401)
+    await agent.get("/api/auth/me").expect(401)
+    await agent.post("/api/auth/refresh").expect(401)
+  })
+
+  it("does not log out a second tab that refreshes with the token just replaced", async () => {
+    const agent = request.agent(server)
+    const first = cookieValue(await signIn(agent), AUTH_COOKIES.refresh)
+    await agent.post("/api/auth/refresh").expect(200)
+
+    const otherTab = await request(server)
+      .post("/api/auth/refresh")
+      .set("Cookie", `${AUTH_COOKIES.refresh}=${first}`)
+      .expect(200)
+    expect(setCookie(otherTab, AUTH_COOKIES.refresh)).toBeUndefined()
+    await agent.get("/api/auth/me").expect(200)
+  })
+
+  it("keeps one session per device and signs out only the current one", async () => {
+    const laptop = request.agent(server)
+    const phone = request.agent(server)
+    await signIn(laptop)
+    await signIn(phone)
+
+    const res = await laptop.post("/api/auth/sign-out").expect(200)
+    const cleared = /Expires=Thu, 01 Jan 1970/
+    expect(setCookie(res, AUTH_COOKIES.access)).toMatch(cleared)
+    expect(setCookie(res, AUTH_COOKIES.refresh)).toMatch(cleared)
+    expect(setCookie(res, AUTH_COOKIES.refresh)).toMatch(/Path=\/api\/auth/)
+    expect(setCookie(res, AUTH_COOKIES.session)).toMatch(cleared)
+    await laptop.get("/api/auth/me").expect(401)
+    await laptop.post("/api/auth/refresh").expect(401)
+    await phone.get("/api/auth/me").expect(200)
+  })
+
+  it("changes the password and signs out the other devices only", async () => {
+    const laptop = request.agent(server)
+    const phone = request.agent(server)
+    await signIn(laptop)
+    await signIn(phone)
+
+    await laptop
+      .post("/api/auth/change-password")
+      .send({ currentPassword: "Wrong!Pass1", newPassword: "Ch4nged!Pass" })
+      .expect(400)
+    await laptop.get("/api/auth/me").expect(200)
+
+    await laptop
+      .post("/api/auth/change-password")
+      .send({ currentPassword: password, newPassword: "Ch4nged!Pass" })
+      .expect(200)
+    password = "Ch4nged!Pass"
+
+    await laptop.get("/api/auth/me").expect(200)
+    await phone.get("/api/auth/me").expect(401)
+    await signIn(request.agent(server))
+  })
+
+  it("resets the password once and signs out every device", async () => {
+    const phone = request.agent(server)
+    await signIn(phone)
+
+    const known = await request(server)
+      .post("/api/auth/forgot-password")
+      .send({ email: credentials.email })
+      .expect(200)
+    const token = mailbox.reset
+    const unknown = await request(server)
+      .post("/api/auth/forgot-password")
+      .send({ email: "ghost@example.com" })
+      .expect(200)
+    expect(known.body.data.message).toBe(unknown.body.data.message)
+
+    await request(server)
+      .post("/api/auth/reset-password")
+      .send({ token, password: "N3w!Password" })
+      .expect(200)
+    await request(server)
+      .post("/api/auth/reset-password")
+      .send({ token, password: "An0ther!Pass" })
+      .expect(400)
+    password = "N3w!Password"
+
+    await phone.get("/api/auth/me").expect(401)
+    await signIn(request.agent(server))
+  })
+
+  it("blocks writes from another site and bodies that are not JSON", async () => {
+    for (const origin of ["http://localhost:3000", "http://127.0.0.1:3000"]) {
+      await request(server)
+        .post("/api/auth/sign-in")
+        .set("Origin", origin)
+        .send({ email: credentials.email, password })
+        .expect(200)
+    }
+    for (const origin of ["https://evil.example", "http://localhost:3001", "null"]) {
+      await request(server)
+        .post("/api/auth/sign-in")
+        .set("Origin", origin)
+        .send({ email: credentials.email, password })
+        .expect(403)
+    }
+    await request(server)
+      .post("/api/auth/sign-in")
+      .set("Content-Type", "text/plain")
+      .send("email=x")
+      .expect(415)
+  })
+
+  it("never leaks internal details on unknown routes", async () => {
+    const res = await request(server).get("/api/does-not-exist").expect(404)
+    expect(res.body).toMatchObject({ success: false, statusCode: 404 })
+  })
+})

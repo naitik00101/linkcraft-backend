@@ -1,0 +1,126 @@
+/**
+ * All reads and writes of the users collection. Secrets (password hash, tokens) are excluded unless asked for.
+ */
+
+import { Injectable } from "@nestjs/common"
+
+import { InjectModel } from "@nestjs/mongoose"
+
+import { Model } from "mongoose"
+
+import type { UserRole } from "@linkcraft/contracts"
+
+import { User, UserDocument } from "./schemas/user.schema"
+
+
+interface CreateUserInput {
+  email: string
+  name: string
+  passwordHash: string
+  roles: UserRole[]
+  emailVerificationTokenHash: string
+  emailVerificationExpires: Date
+}
+
+@Injectable()
+export class UsersRepository {
+  constructor(@InjectModel(User.name) private readonly model: Model<User>) {}
+
+  findById(id: string): Promise<UserDocument | null> {
+    return this.model.findById(id).exec()
+  }
+
+  findByEmail(email: string): Promise<UserDocument | null> {
+    return this.model.findOne({ email }).exec()
+  }
+
+  findByEmailWithSecrets(email: string): Promise<UserDocument | null> {
+    return this.model.findOne({ email }).select("+passwordHash").exec()
+  }
+
+  findByIdWithSecrets(id: string): Promise<UserDocument | null> {
+    return this.model.findById(id).select("+passwordHash").exec()
+  }
+
+  create(input: CreateUserInput): Promise<UserDocument> {
+    return this.model.create(input)
+  }
+
+  verifyEmailByTokenHash(tokenHash: string): Promise<UserDocument | null> {
+    return this.model
+      .findOneAndUpdate(
+        {
+          emailVerificationTokenHash: tokenHash,
+          emailVerificationExpires: { $gt: new Date() },
+        },
+        {
+          $set: { isEmailVerified: true },
+          $unset: { emailVerificationTokenHash: "", emailVerificationExpires: "" },
+        },
+        { new: true }
+      )
+      .exec()
+  }
+
+  setEmailVerificationToken(id: string, tokenHash: string, expires: Date) {
+    return this.model
+      .updateOne(
+        { _id: id },
+        { $set: { emailVerificationTokenHash: tokenHash, emailVerificationExpires: expires } }
+      )
+      .exec()
+  }
+
+  setPasswordResetToken(id: string, tokenHash: string, expires: Date) {
+    return this.model
+      .updateOne(
+        { _id: id },
+        { $set: { passwordResetTokenHash: tokenHash, passwordResetExpires: expires } }
+      )
+      .exec()
+  }
+
+  resetPasswordByTokenHash(tokenHash: string, passwordHash: string): Promise<UserDocument | null> {
+    return this.model
+      .findOneAndUpdate(
+        {
+          passwordResetTokenHash: tokenHash,
+          passwordResetExpires: { $gt: new Date() },
+        },
+        {
+          $set: { passwordHash },
+          $unset: { passwordResetTokenHash: "", passwordResetExpires: "" },
+        },
+        { new: true }
+      )
+      .exec()
+  }
+
+  setPasswordHash(id: string, passwordHash: string) {
+    return this.model
+      .updateOne({ _id: id }, { $set: { passwordHash } })
+      .exec()
+  }
+
+  recordLogin(id: string) {
+    return this.model.updateOne({ _id: id }, { $set: { lastLoginAt: new Date() } }).exec()
+  }
+
+  /** $addToSet makes adding a role idempotent. */
+  addRole(id: string, role: UserRole) {
+    return this.model.updateOne({ _id: id }, { $addToSet: { roles: role } }).exec()
+  }
+
+  findManyByIds(ids: string[]): Promise<UserDocument[]> {
+    return this.model.find({ _id: { $in: ids } }).exec()
+  }
+
+  /** Paged user list for the admin console. */
+  async list(filter: Record<string, unknown>, skip: number, limit: number) {
+    const [items, total] = await Promise.all([
+      this.model.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).exec(),
+      this.model.countDocuments(filter).exec(),
+    ])
+    return { items, total }
+  }
+}
