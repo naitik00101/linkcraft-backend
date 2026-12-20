@@ -25,8 +25,10 @@ import {
   Query,
   Req,
   Res,
+  UseGuards,
 } from "@nestjs/common"
 
+import { ConfigService } from "@nestjs/config"
 import { Throttle } from "@nestjs/throttler"
 
 import type { Request, Response } from "express"
@@ -35,8 +37,10 @@ import { AUTH_COOKIES } from "@linkcraft/contracts"
 import { CurrentUser } from "../../common/decorators/current-user.decorator"
 
 import { Public } from "../../common/decorators/public.decorator"
+import { GoogleAuthGuard } from "../../common/guards/google-auth.guard"
 
 import type { AuthenticatedUser } from "../../common/interfaces/authenticated-user.interface"
+import type { Env } from "../../config/env.validation"
 import { AuthCookiesService } from "./auth-cookies.service"
 
 import { AuthService } from "./auth.service"
@@ -44,12 +48,14 @@ import { AuthService } from "./auth.service"
 import {
   ChangePasswordBody,
   ForgotPasswordBody,
+  GoogleExchangeBody,
   ResendVerificationBody,
   ResetPasswordBody,
   SignInBody,
   SignUpBody,
   VerifyEmailQuery,
 } from "./dto/auth.dto"
+import type { GoogleProfile } from "./strategies/google.strategy"
 import type { AuthResponse, MessageResponse } from "@linkcraft/contracts"
 
 
@@ -65,7 +71,8 @@ const HOUR_MS = 60 * 60 * 1000
 export class AuthController {
   constructor(
     private readonly auth: AuthService,
-    private readonly cookies: AuthCookiesService
+    private readonly cookies: AuthCookiesService,
+    private readonly config: ConfigService<Env, true>
   ) {}
 
   /**
@@ -140,6 +147,60 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response
   ): Promise<AuthResponse> {
     const { user, session } = await this.auth.signIn(body, req.get("user-agent"))
+    this.cookies.set(res, session)
+    return { user }
+  }
+
+  /**
+   * GET /api/auth/google — public. Starts the Google sign-in redirect.
+   * Query: ?next= (optional), the same `next` path the login/signup pages already use; carried
+   * through Google as the OAuth "state" param and read back in the callback below.
+   * The guard itself issues the redirect to Google; nothing runs in this method body.
+   */
+  @Public()
+  @UseGuards(GoogleAuthGuard)
+  @Get("google")
+  googleAuth(): void {}
+
+  /**
+   * GET /api/auth/google/callback — public. Google redirects the browser here after consent.
+   * GoogleAuthGuard exchanges the code with Google and puts { googleId, email, name } on req.user.
+   * Cookies are NOT set on this response: it runs on the backend's own origin (Google requires an
+   * exact redirect_uri), not behind the frontend's same-origin proxy, so a cookie set here would be
+   * scoped to the wrong domain. Instead this hands the browser a one-time code and redirects it to
+   * the frontend, which calls POST /api/auth/google/exchange (through the proxy) to get real cookies.
+   */
+  @Public()
+  @UseGuards(GoogleAuthGuard)
+  @Get("google/callback")
+  async googleCallback(@Req() req: Request, @Res() res: Response): Promise<void> {
+    const profile = req.user as GoogleProfile
+    const code = await this.auth.loginWithGoogle(profile, req.get("user-agent"))
+    const next = typeof req.query.state === "string" ? req.query.state : undefined
+    const frontendUrl = this.config.get("FRONTEND_URL", { infer: true })
+    const redirectUrl = new URL("/auth/google/callback", frontendUrl)
+    redirectUrl.searchParams.set("code", code)
+    if (next) redirectUrl.searchParams.set("next", next)
+    res.redirect(redirectUrl.toString())
+  }
+
+  /**
+   * POST /api/auth/google/exchange — public. Called by the frontend's /auth/google/callback page.
+   * Throttle: 10 per minute per IP (same budget as sign-in; a code is single-use regardless).
+   * Body: { code } (GoogleExchangeSchema), the one-time code from the redirect above.
+   * Cookies: SETS lc_access, lc_refresh, lc_session, same as sign-in.
+   * Response: 200 { user }, or 401 if the code is unknown, already used, or older than 60 s.
+   */
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post("google/exchange")
+  @HttpCode(HttpStatus.OK)
+  async googleExchange(
+    @Body() body: GoogleExchangeBody,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response
+  ): Promise<AuthResponse> {
+    const { user, session } = await this.auth.exchangeGoogleCode(body.code, req.get("user-agent"))
     this.cookies.set(res, session)
     return { user }
   }

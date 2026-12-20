@@ -14,6 +14,7 @@ import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter"
 import { JwtAuthGuard } from "./common/guards/jwt-auth.guard"
 import { RolesGuard } from "./common/guards/roles.guard"
 import { SameOriginGuard } from "./common/guards/same-origin.guard"
+import { LoggingInterceptor } from "./common/interceptors/logging.interceptor"
 import { ResponseInterceptor } from "./common/interceptors/response.interceptor"
 import { Env, validateEnv } from "./config/env.validation"
 import { HealthController } from "./health/health.controller"
@@ -68,6 +69,7 @@ import { ProfilesModule } from "./modules/profiles/profiles.module"
   providers: [
     { provide: APP_PIPE, useClass: ZodValidationPipe },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
+    { provide: APP_INTERCEPTOR, useClass: LoggingInterceptor },
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
     { provide: APP_GUARD, useClass: SameOriginGuard },
     { provide: APP_GUARD, useClass: ThrottlerGuard },

@@ -18,8 +18,9 @@ interface CreateUserInput {
   name: string
   passwordHash: string
   roles: UserRole[]
-  emailVerificationTokenHash: string
-  emailVerificationExpires: Date
+  emailVerificationTokenHash?: string
+  emailVerificationExpires?: Date
+  isEmailVerified?: boolean
 }
 
 @Injectable()
@@ -104,6 +105,11 @@ export class UsersRepository {
 
   recordLogin(id: string) {
     return this.model.updateOne({ _id: id }, { $set: { lastLoginAt: new Date() } }).exec()
+  }
+
+  /** Google already proved the address, so an account signing in this way is marked verified without a token. */
+  markEmailVerified(id: string) {
+    return this.model.updateOne({ _id: id }, { $set: { isEmailVerified: true } }).exec()
   }
 
   /** $addToSet makes adding a role idempotent. */

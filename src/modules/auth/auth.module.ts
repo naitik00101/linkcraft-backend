@@ -25,6 +25,7 @@ import { Session, SessionSchema } from "./schemas/session.schema"
 
 import { SessionsRepository } from "./sessions.repository"
 
+import { GoogleStrategy } from "./strategies/google.strategy"
 import { JwtStrategy } from "./strategies/jwt.strategy"
 
 
@@ -38,6 +39,6 @@ import { JwtStrategy } from "./strategies/jwt.strategy"
     MailModule,
   ],
   controllers: [AuthController],
-  providers: [AuthService, AuthCookiesService, SessionsRepository, JwtStrategy],
+  providers: [AuthService, AuthCookiesService, SessionsRepository, JwtStrategy, GoogleStrategy],
 })
 export class AuthModule {}

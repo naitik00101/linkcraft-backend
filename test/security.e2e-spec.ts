@@ -2,6 +2,9 @@ process.env.NODE_ENV = "test"
 process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/linkcraft_sec_e2e"
 process.env.JWT_ACCESS_SECRET = "e2e-access-secret-at-least-32-characters"
 process.env.JWT_REFRESH_SECRET = "e2e-refresh-secret-at-least-32-characters"
+process.env.GOOGLE_CLIENT_ID = "e2e-google-client-id"
+process.env.GOOGLE_CLIENT_SECRET = "e2e-google-client-secret"
+process.env.GOOGLE_CALLBACK_URL = "http://localhost:4000/api/auth/google/callback"
 process.env.FRONTEND_URL = "http://localhost:3000"
 process.env.ALLOWED_ORIGINS = "http://localhost:3000"
 process.env.BCRYPT_ROUNDS = "4"
@@ -138,6 +141,9 @@ describe("Security (e2e)", () => {
       JWT_ACCESS_SECRET: "a".repeat(32),
       JWT_REFRESH_SECRET: "a".repeat(32),
       SMTP_HOST: "smtp.example.com",
+      GOOGLE_CLIENT_ID: "e2e-google-client-id",
+      GOOGLE_CLIENT_SECRET: "e2e-google-client-secret",
+      GOOGLE_CALLBACK_URL: "https://app.example.com/api/auth/google/callback",
     }
     expect(() => validateEnv(base)).toThrow(/JWT_REFRESH_SECRET/)
     expect(() => validateEnv({ ...base, JWT_REFRESH_SECRET: "b".repeat(32), SMTP_HOST: "" })).toThrow(/SMTP_HOST/)

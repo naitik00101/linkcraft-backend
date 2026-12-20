@@ -41,6 +41,8 @@ import type {
   SignUpDto,
 } from "@linkcraft/contracts"
 
+import type { GoogleProfile } from "./strategies/google.strategy"
+
 import {
   generateOpaqueToken,
   hashToken,
@@ -70,6 +72,8 @@ const PASSWORD_RESET_TTL_MS = HOUR_MS
 // Why: two browser tabs (or a retried request) can send the same old token at almost the same
 // moment. That is a harmless race, not theft. After 30 s an old token is treated as stolen.
 const ROTATION_GRACE_MS = 30_000
+// How long a Google OAuth code can be redeemed for a session before it is thrown away.
+const GOOGLE_CODE_TTL_MS = 60_000
 
 /**
  * Business rules for accounts and sessions.
@@ -86,6 +90,12 @@ export class AuthService {
   // bcrypt hash of a random value nobody knows. signIn compares against it when the email is
   // unknown, so "no such user" takes as long as "wrong password" and timing leaks nothing.
   private readonly decoyHash: string
+  // One-time codes handed out after a successful Google login, redeemed once by google/exchange.
+  // In-memory only: short-lived (60 s) and never needs to survive a restart or be shared across instances.
+  private readonly googleCodes = new Map<
+    string,
+    { userId: string; userAgent?: string; expiresAt: number }
+  >()
 
   /**
    * Nest creates one AuthService at startup and injects every dependency listed here.
@@ -565,6 +575,71 @@ export class AuthService {
       // this.logger.debug("refresh token rejected by jwt.verifyAsync (expired, tampered or wrong secret)")
       throw new UnauthorizedException("Session expired")
     }
+  }
+
+  /**
+   * Finds or creates the account behind a Google profile and hands back a one-time code.
+   *
+   * Flow: GET /api/auth/google/callback (Google already confirmed the email) → find or create the user
+   *       → store a short-lived code → the controller redirects the browser to the frontend with it →
+   *       the frontend calls POST /api/auth/google/exchange, which redeems the code for real cookies.
+   *
+   * Why not set cookies here directly: this runs on the backend's own origin (Google must redirect to
+   * it directly), not behind the frontend's same-origin proxy, so cookies set at this point would land
+   * on the wrong domain. The code is the handoff between the two origins.
+   *
+   * @param profile - googleId, email and name from GoogleStrategy.validate.
+   * @param userAgent - browser User-Agent header, saved on the session once the code is redeemed.
+   * @returns a random opaque code, valid once for GOOGLE_CODE_TTL_MS.
+   */
+  async loginWithGoogle(profile: GoogleProfile, userAgent?: string): Promise<string> {
+    let user = await this.users.findByEmail(profile.email)
+    if (!user) {
+      user = await this.users.create({
+        email: profile.email,
+        name: profile.name,
+        // This account never uses a password; a random hash just satisfies the required field.
+        passwordHash: await bcrypt.hash(randomUUID(), this.bcryptRounds),
+        roles: ["member"],
+        isEmailVerified: true,
+      })
+    } else if (!user.isEmailVerified) {
+      // Google already proved this address, so unblock an account stuck waiting on its own verification email.
+      await this.users.markEmailVerified(user.id)
+    }
+
+    const code = generateOpaqueToken()
+    const expiresAt = Date.now() + GOOGLE_CODE_TTL_MS
+    this.googleCodes.set(code, { userId: user.id, userAgent, expiresAt })
+    // Best-effort cleanup if the code is never redeemed; exchangeGoogleCode also checks expiresAt.
+    setTimeout(() => this.googleCodes.delete(code), GOOGLE_CODE_TTL_MS).unref()
+    return code
+  }
+
+  /**
+   * Redeems a one-time Google login code for a real session, exactly like verifyEmail does for email links.
+   *
+   * @param code - value from the frontend's ?code= query param.
+   * @param userAgent - browser User-Agent header, saved on the new session.
+   * @throws UnauthorizedException (401) when the code is unknown, already used, or older than 60 s.
+   */
+  async exchangeGoogleCode(
+    code: string,
+    userAgent?: string
+  ): Promise<{ user: AuthUser; session: IssuedSession }> {
+    const entry = this.googleCodes.get(code)
+    // Delete on first read: a code works exactly once, same as an email verification token.
+    this.googleCodes.delete(code)
+    if (!entry || entry.expiresAt < Date.now()) {
+      throw new UnauthorizedException("This sign-in link is invalid or has expired")
+    }
+
+    const user = await this.users.findById(entry.userId)
+    if (!user) throw new UnauthorizedException("This sign-in link is invalid or has expired")
+
+    const session = await this.startSession(user.id, true, entry.userAgent ?? userAgent)
+    await this.users.recordLogin(user.id)
+    return { user: this.toAuthUser(user), session }
   }
 
   /**

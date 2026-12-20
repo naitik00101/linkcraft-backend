@@ -3,6 +3,7 @@ import { createZodDto } from "nestjs-zod"
 import {
   ChangePasswordSchema,
   ForgotPasswordSchema,
+  GoogleExchangeSchema,
   ResendVerificationSchema,
   ResetPasswordSchema,
   SignInSchema,
@@ -18,3 +19,4 @@ export class ResendVerificationBody extends createZodDto(ResendVerificationSchem
 export class ForgotPasswordBody extends createZodDto(ForgotPasswordSchema) {}
 export class ResetPasswordBody extends createZodDto(ResetPasswordSchema) {}
 export class ChangePasswordBody extends createZodDto(ChangePasswordSchema) {}
+export class GoogleExchangeBody extends createZodDto(GoogleExchangeSchema) {}

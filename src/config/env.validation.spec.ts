@@ -3,6 +3,9 @@ import { validateEnv } from "./env.validation"
 const secrets = {
   JWT_ACCESS_SECRET: "a".repeat(32),
   JWT_REFRESH_SECRET: "b".repeat(32),
+  GOOGLE_CLIENT_ID: "test-google-client-id",
+  GOOGLE_CLIENT_SECRET: "test-google-client-secret",
+  GOOGLE_CALLBACK_URL: "http://localhost:4000/api/auth/google/callback",
 }
 
 describe("validateEnv", () => {

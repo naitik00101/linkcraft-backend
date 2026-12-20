@@ -64,6 +64,10 @@ export const ChangePasswordSchema = z.object({
   newPassword: passwordSchema,
 })
 
+export const GoogleExchangeSchema = z.object({
+  code: z.string().min(1),
+})
+
 export type SignUpDto = z.infer<typeof SignUpSchema>
 export type SignInDto = z.infer<typeof SignInSchema>
 export type VerifyEmailDto = z.infer<typeof VerifyEmailSchema>
@@ -71,3 +75,4 @@ export type ResendVerificationDto = z.infer<typeof ResendVerificationSchema>
 export type ForgotPasswordDto = z.infer<typeof ForgotPasswordSchema>
 export type ResetPasswordDto = z.infer<typeof ResetPasswordSchema>
 export type ChangePasswordDto = z.infer<typeof ChangePasswordSchema>
+export type GoogleExchangeDto = z.infer<typeof GoogleExchangeSchema>
