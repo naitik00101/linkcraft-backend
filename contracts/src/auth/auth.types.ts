@@ -7,6 +7,7 @@ export interface AuthUser {
   name: string
   roles: UserRole[]
   isEmailVerified: boolean
+  hasPassword?: boolean
   lastLoginAt: string | null
 }
 
