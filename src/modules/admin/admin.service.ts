@@ -83,12 +83,14 @@ export class AdminService {
       .lean<Lean<OrgDoc>>()
     mustExist(org, "No pending review for this organization")
     await this.log(adminId, approve ? "org.verify" : "org.reject", "organization", orgId, org.name)
+    const path = `/dashboard/${org.kind}/profile`
     await this.notifications.notify(
       String(org.ownerId),
       approve ? `${org.name} is now verified` : `Verification for ${org.name} was not approved`,
       // Company and organizer settings both live under /dashboard/<kind>/profile; /dashboard/company/company 404s.
-      `/dashboard/${org.kind}/profile`,
-      true
+      path,
+      true,
+      (user) => this.notifications.mail.sendOrgVerificationEmail(user.email, org.name, org.kind, approve)
     )
     return orgView(org)
   }

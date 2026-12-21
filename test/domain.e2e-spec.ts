@@ -21,14 +21,75 @@ import { MailService } from "../src/modules/mail/mail.service"
 import { UsersRepository } from "../src/modules/users/users.repository"
 
 const tokens = new Map<string, string>()
-const notices: { to: string; subject: string }[] = []
+const notices: { to: string; subject: string; kind?: string }[] = []
 const mailStub = {
   sendVerificationEmail: async (email: string, _name: string, token: string) => {
     tokens.set(email, token)
   },
-  sendPasswordResetEmail: async () => undefined,
+  sendWelcomeEmail: async (to: string, name: string) => {
+    notices.push({ to, subject: `Welcome to LinkCraft, ${name}`, kind: "welcome" })
+  },
+  sendPasswordResetEmail: async (to: string) => {
+    notices.push({ to, subject: "Reset your LinkCraft password", kind: "password-reset" })
+  },
+  sendPasswordChangedEmail: async (to: string) => {
+    notices.push({ to, subject: "Your LinkCraft password was changed", kind: "password-changed" })
+  },
+  sendApplicationReceivedEmail: async (
+    to: string,
+    _ownerName: string,
+    _applicantName: string,
+    title: string,
+    _path: string,
+    roleName?: string
+  ) => {
+    notices.push({
+      to,
+      subject: roleName ? `New application for ${roleName} · ${title}` : `New application for ${title}`,
+      kind: "application-received",
+    })
+  },
+  sendApplicationStatusEmail: async (
+    to: string,
+    _applicantName: string,
+    title: string,
+    _orgName: string,
+    statusLabel: string
+  ) => {
+    notices.push({
+      to,
+      subject: `Application update: ${title} (${statusLabel})`,
+      kind: "application-status",
+    })
+  },
+  sendEventRegistrationEmail: async (
+    to: string,
+    _attendeeName: string,
+    eventTitle: string,
+    status: string
+  ) => {
+    notices.push({ to, subject: `${status}: ${eventTitle}`, kind: `event-${status}` })
+  },
+  sendEventCancelledEmail: async (to: string, _attendeeName: string, eventTitle: string) => {
+    notices.push({ to, subject: `Event cancelled: ${eventTitle}`, kind: "event-cancelled" })
+  },
+  sendOrgVerificationEmail: async (
+    to: string,
+    orgName: string,
+    _kind: string,
+    approved: boolean
+  ) => {
+    notices.push({
+      to,
+      subject: approved ? `${orgName} is now verified` : `Verification update for ${orgName}`,
+      kind: "org-verification",
+    })
+  },
+  sendNewMessageEmail: async (to: string, _recipientName: string, senderName: string) => {
+    notices.push({ to, subject: `New message from ${senderName}`, kind: "new-message" })
+  },
   sendNotice: async (to: string, subject: string) => {
-    notices.push({ to, subject })
+    notices.push({ to, subject, kind: "notice" })
   },
 }
 
@@ -142,6 +203,7 @@ describe("Domain flows (e2e)", () => {
       .expect(201)
     applicationId = applied.body.data.id
     expect(applied.body.data.status).toBe("applied")
+    expect(notices.some((n) => n.to === company.email && n.kind === "application-received")).toBe(true)
     await member.agent.post(`/api/listings/${listingId}/applications`).send({}).expect(409)
 
     await member.agent.patch(`/api/applications/${applicationId}/status`).send({ status: "shortlisted" }).expect(403)
@@ -152,7 +214,7 @@ describe("Domain flows (e2e)", () => {
       .send({ status: "shortlisted" })
       .expect(200)
     expect(moved.body.data.history.map((h: { status: string }) => h.status)).toEqual(["applied", "shortlisted"])
-    expect(notices.some((n) => n.to === member.email)).toBe(true)
+    expect(notices.some((n) => n.to === member.email && n.kind === "application-status")).toBe(true)
 
     const alerts = await member.agent.get("/api/me/notifications").expect(200)
     expect(alerts.body.data.unread).toBeGreaterThan(0)
@@ -181,6 +243,7 @@ describe("Domain flows (e2e)", () => {
     await stranger.agent.get(`/api/applications/${applicationId}/messages`).expect(403)
     await stranger.agent.post(`/api/applications/${applicationId}/messages`).send({ text: "spam" }).expect(403)
     await company.agent.post(`/api/applications/${applicationId}/messages`).send({ text: "Welcome aboard" }).expect(201)
+    expect(notices.some((n) => n.to === member.email && n.kind === "new-message")).toBe(true)
     const thread = await member.agent.get(`/api/applications/${applicationId}/messages`).expect(200)
     expect(thread.body.data).toHaveLength(1)
     expect(thread.body.data[0]).toMatchObject({ fromMe: false, text: "Welcome aboard" })
@@ -303,8 +366,9 @@ describe("Domain flows (e2e)", () => {
 
     const detail = await request(server).get(`/api/events/${slug}`).expect(200)
     expect(detail.body.data.registeredCount).toBe(3)
-    expect(notices.some((n) => n.to === "w1@x.com")).toBe(true)
-    expect(notices.some((n) => n.to === "w3@x.com")).toBe(true)
+    expect(notices.some((n) => n.to === member.email && n.kind === "event-cancelled")).toBe(true)
+    expect(notices.some((n) => n.to === "w1@x.com" && n.kind === "event-promoted")).toBe(true)
+    expect(notices.some((n) => n.to === "w3@x.com" && n.kind === "event-promoted")).toBe(true)
   })
 
   it("admin: verification queue, report removal and audit trail", async () => {
@@ -320,6 +384,7 @@ describe("Domain flows (e2e)", () => {
     expect(org.body.data.trust).toBe("verified")
     const orgAlerts = await company.agent.get("/api/me/notifications").expect(200)
     expect(orgAlerts.body.data.items[0]).toMatchObject({ link: "/dashboard/company/profile" })
+    expect(notices.some((n) => n.to === company.email && n.kind === "org-verification")).toBe(true)
 
     await stranger.agent
       .post("/api/reports")

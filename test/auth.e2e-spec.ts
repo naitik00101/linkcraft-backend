@@ -18,6 +18,7 @@ import { AUTH_COOKIES } from "@linkcraft/contracts"
 
 import { AppModule } from "../src/app.module"
 import { setupApp } from "../src/app.setup"
+import { AuthService } from "../src/modules/auth/auth.service"
 import { MailService } from "../src/modules/mail/mail.service"
 
 const mailbox = { verification: "", reset: "" }
@@ -25,9 +26,11 @@ const mailStub = {
   sendVerificationEmail: async (_email: string, _name: string, token: string) => {
     mailbox.verification = token
   },
+  sendWelcomeEmail: async () => undefined,
   sendPasswordResetEmail: async (_email: string, token: string) => {
     mailbox.reset = token
   },
+  sendPasswordChangedEmail: async () => undefined,
 }
 
 const credentials = {
@@ -50,6 +53,7 @@ function cookieValue(res: request.Response, name: string): string {
 describe("Auth (e2e)", () => {
   let app: NestExpressApplication
   let server: ReturnType<NestExpressApplication["getHttpServer"]>
+  let authService: AuthService
   let password = credentials.password
 
   const signIn = (agent: ReturnType<typeof request.agent>, remember = false) =>
@@ -67,7 +71,9 @@ describe("Auth (e2e)", () => {
     setupApp(app)
     await app.init()
     await app.get<Connection>(getConnectionToken()).dropDatabase()
+    await app.get<Connection>(getConnectionToken()).syncIndexes()
     server = app.getHttpServer()
+    authService = app.get(AuthService)
   })
 
   afterAll(async () => {
@@ -165,6 +171,7 @@ describe("Auth (e2e)", () => {
     expect(res.body.data.user).toMatchObject({
       email: "aarav@example.com",
       roles: ["member", "freelancer"],
+      hasPassword: true,
     })
     expect(res.body.data.tokens).toBeUndefined()
     expect(JSON.stringify(res.body)).not.toContain(cookieValue(res, AUTH_COOKIES.access))
@@ -180,7 +187,8 @@ describe("Auth (e2e)", () => {
     expect(refresh).not.toMatch(/Expires=/)
     expect(session).not.toMatch(/HttpOnly/)
 
-    await agent.get("/api/auth/me").expect(200)
+    const me = await agent.get("/api/auth/me").expect(200)
+    expect(me.body.data.hasPassword).toBe(true)
     await request(server).get("/api/auth/me").expect(401)
   })
 
@@ -311,6 +319,36 @@ describe("Auth (e2e)", () => {
       .set("Content-Type", "text/plain")
       .send("email=x")
       .expect(415)
+  })
+
+  it("exchanges a Google one-time code once and rejects replay", async () => {
+    const code = await authService.loginWithGoogle({
+      googleId: "google-uid-1",
+      email: "google-only@example.com",
+      name: "Google Only",
+    })
+
+    const agent = request.agent(server)
+    const first = await agent
+      .post("/api/auth/google/exchange")
+      .send({ code })
+      .expect(200)
+    expect(first.body.data.user).toMatchObject({
+      email: "google-only@example.com",
+      hasPassword: false,
+      isEmailVerified: true,
+    })
+    expect(setCookie(first, AUTH_COOKIES.access)).toMatch(/HttpOnly/)
+
+    await request(server)
+      .post("/api/auth/google/exchange")
+      .send({ code })
+      .expect(401)
+
+    await agent
+      .post("/api/auth/change-password")
+      .send({ currentPassword: "AnyPassword!1", newPassword: "N3w!Password" })
+      .expect(400)
   })
 
   it("never leaks internal details on unknown routes", async () => {

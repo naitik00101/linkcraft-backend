@@ -11,8 +11,28 @@ import { createTransport, Transporter } from "nodemailer"
 
 import type { Env } from "../../config/env.validation"
 
-const escapeHtml = (value: string) =>
-  value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)
+import {
+  applicationReceivedEmail,
+  applicationStatusEmail,
+  eventCancelledEmail,
+  eventRegistrationEmail,
+  newMessageEmail,
+  noticeEmail,
+  orgVerificationEmail,
+  passwordChangedEmail,
+  passwordResetEmail,
+  type RenderedEmail,
+  verificationOtpEmail,
+  welcomeEmail,
+} from "./mail.templates"
+
+const ROLE_LABELS: Record<string, string> = {
+  member: "Member",
+  freelancer: "Freelancer",
+  company: "Company",
+  organizer: "Organizer",
+  admin: "Admin",
+}
 
 @Injectable()
 export class MailService {
@@ -24,7 +44,7 @@ export class MailService {
   constructor(config: ConfigService<Env, true>) {
     const host = config.get("SMTP_HOST", { infer: true })
     this.from = config.get("MAIL_FROM", { infer: true })
-    this.frontendUrl = config.get("FRONTEND_URL", { infer: true })
+    this.frontendUrl = config.get("FRONTEND_URL", { infer: true }).replace(/\/+$/, "")
     this.transporter = host
       ? createTransport({
           host,
@@ -38,27 +58,132 @@ export class MailService {
   }
 
   sendVerificationEmail(email: string, name: string, otp: string): Promise<void> {
-    const link = `${this.frontendUrl}/verify-email?email=${encodeURIComponent(email)}`
-    return this.send(email, `Your LinkCraft verification code: ${otp}`, link, {
-      heading: `Welcome to LinkCraft, ${escapeHtml(name)}`,
-      body: "Enter this 6-digit verification code to finish creating your account:",
-      otp,
-      action: "Enter code on LinkCraft",
-      note: "This code expires in 10 minutes. Never share it with anyone.",
-    })
+    const link = this.url(`/verify-email?email=${encodeURIComponent(email)}`)
+    return this.send(
+      email,
+      verificationOtpEmail({ name, otp, link }),
+      `OTP=${otp} (${link})`
+    )
+  }
+
+  sendWelcomeEmail(email: string, name: string, roles: string[]): Promise<void> {
+    const rolesText = roles.length
+      ? roles.map((r) => ROLE_LABELS[r] ?? r).join(", ")
+      : "Member"
+    const dashboardPath = roles[0] && ROLE_LABELS[roles[0]] ? `/dashboard/${roles[0]}` : "/dashboard"
+    const dashboardUrl = this.url(dashboardPath)
+    const exploreUrl = this.url("/explore")
+    return this.send(
+      email,
+      welcomeEmail({ name, rolesText, dashboardUrl, exploreUrl }),
+      dashboardUrl
+    )
   }
 
   sendPasswordResetEmail(email: string, token: string): Promise<void> {
-    const link = `${this.frontendUrl}/reset-password?token=${token}`
-    return this.send(email, "Reset your LinkCraft password", link, {
-      heading: "Reset your password",
-      body: "Use the button below to choose a new password.",
-      action: "Reset password",
-      note: "This link expires in 1 hour. If you did not ask for it, ignore this email.",
-    })
+    const link = this.url(`/reset-password?token=${encodeURIComponent(token)}`)
+    return this.send(email, passwordResetEmail({ link }), link)
   }
 
-  /** Generic one-button email used for status changes and event confirmations. */
+  sendPasswordChangedEmail(email: string, name: string): Promise<void> {
+    const resetUrl = this.url("/reset")
+    return this.send(email, passwordChangedEmail({ name, resetUrl }), resetUrl)
+  }
+
+  sendApplicationReceivedEmail(
+    email: string,
+    ownerName: string,
+    applicantName: string,
+    title: string,
+    path: string,
+    roleName?: string,
+    note?: string
+  ): Promise<void> {
+    const link = this.url(path)
+    return this.send(
+      email,
+      applicationReceivedEmail({ ownerName, applicantName, title, roleName, note, link }),
+      link
+    )
+  }
+
+  sendApplicationStatusEmail(
+    email: string,
+    applicantName: string,
+    title: string,
+    orgName: string,
+    statusLabel: string,
+    path: string
+  ): Promise<void> {
+    const link = this.url(path)
+    return this.send(
+      email,
+      applicationStatusEmail({ applicantName, title, orgName, statusLabel, link }),
+      link
+    )
+  }
+
+  sendEventRegistrationEmail(
+    email: string,
+    attendeeName: string,
+    eventTitle: string,
+    status: "registered" | "waitlist" | "promoted" | "cancelled",
+    slug: string,
+    startsAt?: Date,
+    location?: string
+  ): Promise<void> {
+    const link = this.url(`/events/${encodeURIComponent(slug)}`)
+    const startsAtText = startsAt ? this.formatDate(startsAt) : undefined
+    return this.send(
+      email,
+      eventRegistrationEmail({
+        attendeeName,
+        eventTitle,
+        status,
+        startsAtText,
+        locationText: location?.trim() || undefined,
+        link,
+      }),
+      link
+    )
+  }
+
+  sendEventCancelledEmail(
+    email: string,
+    attendeeName: string,
+    eventTitle: string,
+    slug: string
+  ): Promise<void> {
+    const link = this.url(`/events/${encodeURIComponent(slug)}`)
+    return this.send(email, eventCancelledEmail({ attendeeName, eventTitle, link }), link)
+  }
+
+  sendOrgVerificationEmail(
+    email: string,
+    orgName: string,
+    kind: "company" | "organizer",
+    approved: boolean
+  ): Promise<void> {
+    const link = this.url(`/dashboard/${kind}/profile`)
+    return this.send(email, orgVerificationEmail({ orgName, approved, link }), link)
+  }
+
+  sendNewMessageEmail(
+    email: string,
+    recipientName: string,
+    senderName: string,
+    subjectTitle: string,
+    preview: string,
+    path: string
+  ): Promise<void> {
+    const link = this.url(path)
+    return this.send(
+      email,
+      newMessageEmail({ recipientName, senderName, subjectTitle, preview, link }),
+      link
+    )
+  }
+
   sendNotice(
     email: string,
     subject: string,
@@ -66,42 +191,47 @@ export class MailService {
     path: string,
     action = "Open LinkCraft"
   ): Promise<void> {
-    return this.send(email, subject, `${this.frontendUrl}${path}`, {
-      heading: escapeHtml(subject),
-      body: escapeHtml(body),
-      action,
-      note: "You get this email because of activity on your LinkCraft account.",
-    })
+    const link = this.url(path)
+    return this.send(
+      email,
+      noticeEmail({ subject, heading: subject, body, actionLabel: action, link }),
+      link
+    )
+  }
+
+  private url(path: string): string {
+    if (/^https?:\/\//i.test(path)) return path
+    const normalized = path.startsWith("/") ? path : `/${path}`
+    return `${this.frontendUrl}${normalized}`
+  }
+
+  private formatDate(date: Date): string {
+    return `${new Intl.DateTimeFormat("en-US", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "UTC",
+    }).format(date)} UTC`
   }
 
   private async send(
     to: string,
-    subject: string,
-    link: string,
-    content: { heading: string; body: string; otp?: string; action: string; note: string }
+    rendered: RenderedEmail,
+    debugHint?: string
   ): Promise<void> {
     if (!this.transporter) {
       this.logger.log(
-        content.otp
-          ? `[mail disabled] ${subject} for ${to}: OTP=${content.otp} (${link})`
-          : `[mail disabled] ${subject} for ${to}: ${link}`
+        debugHint
+          ? `[mail disabled] ${rendered.subject} for ${to}: ${debugHint}`
+          : `[mail disabled] ${rendered.subject} for ${to}`
       )
       return
     }
-    const otpBlock = content.otp
-      ? `<div style="margin:20px 0;padding:16px 20px;background:#f5f8fc;border:1px solid #cbd5e1;border-radius:10px;text-align:center;font-family:'Source Code Pro',ui-monospace,SFMono-Regular,Menlo,monospace;font-size:30px;font-weight:700;letter-spacing:8px;color:#0b1d55">${escapeHtml(content.otp)}</div>`
-      : ""
     await this.transporter.sendMail({
       from: this.from,
       to,
-      subject,
-      html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:32px 16px">
-<h2>${content.heading}</h2>
-<p>${content.body}</p>
-${otpBlock}
-<p><a href="${link}" style="display:inline-block;background:#0874f9;color:#fff;padding:12px 28px;border-radius:8px;text-decoration:none">${content.action}</a></p>
-<p style="color:#64748b;font-size:13px">${content.note}</p>
-</div>`,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
     })
   }
 }

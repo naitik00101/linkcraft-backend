@@ -100,6 +100,9 @@ export class EventsService {
     const updated = await this.model
       .findByIdAndUpdate(id, { $set: { status: "cancelled" } }, { new: true })
       .lean<Lean<EventDoc>>()
+    void this.notifyEventCancelled(updated!).catch((error: Error) =>
+      this.logger.error(`event cancellation emails failed: ${error.message}`)
+    )
     return this.withOrg(updated!)
   }
 
@@ -170,12 +173,16 @@ export class EventsService {
       throw error
     }
 
-    const body =
-      status === "registered"
-        ? `You are registered for ${event.title}.`
-        : `${event.title} is full. You are on the waitlist and we will email you if a seat opens.`
     this.mail
-      .sendNotice(dto.email, `Registration: ${event.title}`, body, `/events/${event.slug}`, "View event")
+      .sendEventRegistrationEmail(
+        dto.email,
+        dto.name,
+        event.title,
+        status,
+        event.slug,
+        event.startsAt,
+        this.eventLocation(event)
+      )
       .catch((error: Error) => this.logger.error(`registration email failed: ${error.message}`))
 
     return this.registrationView(registration)
@@ -223,6 +230,18 @@ export class EventsService {
       await this.promoteNextWaitlisted(eventId)
     }
 
+    this.mail
+      .sendEventRegistrationEmail(
+        reg.email,
+        reg.name,
+        event.title,
+        "cancelled",
+        event.slug,
+        event.startsAt,
+        this.eventLocation(event)
+      )
+      .catch((error: Error) => this.logger.error(`cancellation email failed: ${error.message}`))
+
     return this.registrationView({ ...reg, status: "cancelled" })
   }
 
@@ -254,12 +273,14 @@ export class EventsService {
 
     // this.logger.debug(`promoted ${promoted.email} for event ${eventId}`)
     this.mail
-      .sendNotice(
+      .sendEventRegistrationEmail(
         promoted.email,
-        `Registration: ${seat.title}`,
-        `A seat opened up and you are now registered for ${seat.title}.`,
-        `/events/${seat.slug}`,
-        "View event"
+        promoted.name,
+        seat.title,
+        "promoted",
+        seat.slug,
+        seat.startsAt,
+        this.eventLocation(seat)
       )
       .catch((error: Error) => this.logger.error(`waitlist promotion email failed: ${error.message}`))
     return true
@@ -302,6 +323,37 @@ export class EventsService {
       email: r.email,
       status: r.status,
       createdAt: r.createdAt.toISOString(),
+    }
+  }
+
+  private eventLocation(event: Pick<Lean<EventDoc>, "venue" | "city" | "mode">): string | undefined {
+    const place = [event.venue, event.city]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join(", ")
+    if (place) return place
+    return event.mode === "remote" ? "Remote" : undefined
+  }
+
+  private async notifyEventCancelled(event: Lean<EventDoc>): Promise<void> {
+    const attendees = await this.registrations
+      .find({ eventId: event._id, status: { $in: ["registered", "waitlist"] } })
+      .select("name email")
+      .lean<Pick<Lean<RegistrationDoc>, "name" | "email">[]>()
+    const batchSize = 20
+    for (let i = 0; i < attendees.length; i += batchSize) {
+      const batch = attendees.slice(i, i + batchSize)
+      const results = await Promise.allSettled(
+        batch.map((attendee) =>
+          this.mail.sendEventCancelledEmail(attendee.email, attendee.name, event.title, event.slug)
+        )
+      )
+      for (const result of results) {
+        if (result.status === "rejected") {
+          const reason = result.reason instanceof Error ? result.reason.message : String(result.reason)
+          this.logger.error(`event cancelled email failed: ${reason}`)
+        }
+      }
     }
   }
 

@@ -21,6 +21,7 @@ import { AuthController } from "./auth.controller"
 
 import { AuthService } from "./auth.service"
 
+import { OAuthCode, OAuthCodeSchema } from "./schemas/oauth-code.schema"
 import { Session, SessionSchema } from "./schemas/session.schema"
 
 import { SessionsRepository } from "./sessions.repository"
@@ -34,7 +35,10 @@ import { JwtStrategy } from "./strategies/jwt.strategy"
     PassportModule.register({ defaultStrategy: "jwt" }),
     // Secrets and TTLs are passed per-call in AuthService because access and refresh tokens use different keys.
     JwtModule.register({}),
-    MongooseModule.forFeature([{ name: Session.name, schema: SessionSchema }]),
+    MongooseModule.forFeature([
+      { name: Session.name, schema: SessionSchema },
+      { name: OAuthCode.name, schema: OAuthCodeSchema },
+    ]),
     UsersModule,
     MailModule,
   ],

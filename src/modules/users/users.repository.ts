@@ -21,6 +21,7 @@ interface CreateUserInput {
   emailVerificationTokenHash?: string
   emailVerificationExpires?: Date
   isEmailVerified?: boolean
+  hasPassword?: boolean
 }
 
 @Injectable()
@@ -44,7 +45,10 @@ export class UsersRepository {
   }
 
   findByEmailWithSecrets(email: string): Promise<UserDocument | null> {
-    return this.model.findOne({ email }).select("+passwordHash").exec()
+    return this.model
+      .findOne({ email })
+      .select("+passwordHash +failedLoginAttempts +loginLockedUntil")
+      .exec()
   }
 
   findByIdWithSecrets(id: string): Promise<UserDocument | null> {
@@ -128,8 +132,12 @@ export class UsersRepository {
           passwordResetExpires: { $gt: new Date() },
         },
         {
-          $set: { passwordHash },
-          $unset: { passwordResetTokenHash: "", passwordResetExpires: "" },
+          $set: { passwordHash, hasPassword: true, failedLoginAttempts: 0 },
+          $unset: {
+            passwordResetTokenHash: "",
+            passwordResetExpires: "",
+            loginLockedUntil: "",
+          },
         },
         { new: true }
       )
@@ -138,7 +146,70 @@ export class UsersRepository {
 
   setPasswordHash(id: string, passwordHash: string) {
     return this.model
-      .updateOne({ _id: id }, { $set: { passwordHash } })
+      .updateOne(
+        { _id: id },
+        {
+          $set: { passwordHash, hasPassword: true, failedLoginAttempts: 0 },
+          $unset: { loginLockedUntil: "" },
+        }
+      )
+      .exec()
+  }
+
+  async recordFailedLogin(id: string, maxAttempts: number, lockMs: number): Promise<void> {
+    const updated = await this.model
+      .findOneAndUpdate(
+        { _id: id },
+        { $inc: { failedLoginAttempts: 1 } },
+        { new: true }
+      )
+      .select("+failedLoginAttempts")
+      .exec()
+    const attempts = updated?.failedLoginAttempts ?? 0
+    if (attempts >= maxAttempts) {
+      await this.model
+        .updateOne(
+          { _id: id, failedLoginAttempts: { $gte: maxAttempts } },
+          { $set: { loginLockedUntil: new Date(Date.now() + lockMs) } }
+        )
+        .exec()
+    }
+  }
+
+  resetLoginSecurity(id: string) {
+    return this.model
+      .updateOne(
+        { _id: id },
+        {
+          $set: { failedLoginAttempts: 0, lastLoginAt: new Date() },
+          $unset: { loginLockedUntil: "" },
+        }
+      )
+      .exec()
+  }
+
+  claimGoogleVerification(id: string, randomPasswordHash: string): Promise<UserDocument | null> {
+    return this.model
+      .findOneAndUpdate(
+        { _id: id, isEmailVerified: false },
+        {
+          $set: {
+            isEmailVerified: true,
+            hasPassword: false,
+            passwordHash: randomPasswordHash,
+            emailVerificationAttempts: 0,
+            failedLoginAttempts: 0,
+          },
+          $unset: {
+            emailVerificationTokenHash: "",
+            emailVerificationExpires: "",
+            passwordResetTokenHash: "",
+            passwordResetExpires: "",
+            loginLockedUntil: "",
+          },
+        },
+        { new: true }
+      )
       .exec()
   }
 

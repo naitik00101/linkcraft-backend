@@ -20,6 +20,15 @@ export class User {
   @Prop({ required: true, select: false })
   passwordHash!: string
 
+  @Prop({ default: true })
+  hasPassword?: boolean
+
+  @Prop({ select: false, default: 0 })
+  failedLoginAttempts?: number
+
+  @Prop({ select: false })
+  loginLockedUntil?: Date
+
   @Prop({ type: [String], enum: USER_ROLES, default: ["member"] })
   roles!: UserRole[]
 

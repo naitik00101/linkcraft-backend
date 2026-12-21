@@ -19,6 +19,7 @@ import { AUTH_COOKIES } from "@linkcraft/contracts"
 import { AppModule } from "../src/app.module"
 import { setupApp } from "../src/app.setup"
 import { validateEnv } from "../src/config/env.validation"
+import { AuthService } from "../src/modules/auth/auth.service"
 import { MailService } from "../src/modules/mail/mail.service"
 
 const mailbox = { verification: "", reset: "" }
@@ -26,9 +27,11 @@ const mailStub = {
   sendVerificationEmail: async (_e: string, _n: string, token: string) => {
     mailbox.verification = token
   },
+  sendWelcomeEmail: async () => undefined,
   sendPasswordResetEmail: async (_e: string, token: string) => {
     mailbox.reset = token
   },
+  sendPasswordChangedEmail: async () => undefined,
 }
 
 const user = { name: "Sec Tester", email: "sec@example.com", password: "Str0ng!Pass", roles: ["member"] }
@@ -37,6 +40,7 @@ const user = { name: "Sec Tester", email: "sec@example.com", password: "Str0ng!P
 describe("Security (e2e)", () => {
   let app: NestExpressApplication
   let server: ReturnType<NestExpressApplication["getHttpServer"]>
+  let authService: AuthService
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
@@ -47,7 +51,9 @@ describe("Security (e2e)", () => {
     setupApp(app)
     await app.init()
     await app.get<Connection>(getConnectionToken()).dropDatabase()
+    await app.get<Connection>(getConnectionToken()).syncIndexes()
     server = app.getHttpServer()
+    authService = app.get(AuthService)
     await request(server).post("/api/auth/sign-up").send(user).expect(201)
     await request(server)
       .post("/api/auth/verify-email")
@@ -138,6 +144,74 @@ describe("Security (e2e)", () => {
     const known = await request(server).post("/api/auth/forgot-password").send({ email: user.email }).expect(200)
     const unknown = await request(server).post("/api/auth/forgot-password").send({ email: "nobody@example.com" }).expect(200)
     expect(unknown.body.data ?? unknown.body).toEqual(known.body.data ?? known.body)
+  })
+
+  it("locks an account after 5 failed logins with 429 and clears lockout on password reset", async () => {
+    const target = {
+      name: "Lock Tester",
+      email: "lockout@example.com",
+      password: "Str0ng!Pass",
+      roles: ["member"],
+    }
+    await request(server).post("/api/auth/sign-up").send(target).expect(201)
+    await request(server)
+      .post("/api/auth/verify-email")
+      .send({ email: target.email, otp: mailbox.verification })
+      .expect(200)
+
+    for (let i = 0; i < 5; i += 1) {
+      await request(server)
+        .post("/api/auth/sign-in")
+        .send({ email: target.email, password: "Wrong!Pass1" })
+        .expect(401)
+    }
+
+    const locked = await request(server)
+      .post("/api/auth/sign-in")
+      .send({ email: target.email, password: target.password })
+      .expect(429)
+    expect(locked.body.statusCode).toBe(429)
+
+    await request(server).post("/api/auth/forgot-password").send({ email: target.email }).expect(200)
+    await request(server)
+      .post("/api/auth/reset-password")
+      .send({ token: mailbox.reset, password: "R3set!Pass1" })
+      .expect(200)
+
+    await request(server)
+      .post("/api/auth/sign-in")
+      .send({ email: target.email, password: "R3set!Pass1" })
+      .expect(200)
+  })
+
+  it("wipes an unverified pre-registration password when verified through Google", async () => {
+    const squat = {
+      name: "Squatter",
+      email: "prereg@example.com",
+      password: "Squat!Pass1",
+      roles: ["member"],
+    }
+    await request(server).post("/api/auth/sign-up").send(squat).expect(201)
+
+    const code = await authService.loginWithGoogle({
+      googleId: "google-prereg-1",
+      email: squat.email,
+      name: "Real Owner",
+    })
+    const exchanged = await request(server)
+      .post("/api/auth/google/exchange")
+      .send({ code })
+      .expect(200)
+    expect(exchanged.body.data.user).toMatchObject({
+      email: squat.email,
+      isEmailVerified: true,
+      hasPassword: false,
+    })
+
+    await request(server)
+      .post("/api/auth/sign-in")
+      .send({ email: squat.email, password: squat.password })
+      .expect(401)
   })
 
   it("env: production needs different secrets and SMTP", () => {

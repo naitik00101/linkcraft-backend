@@ -142,7 +142,24 @@ export class EngagementService {
     // The owner of a staff application is an organizer, the owner of any other application is a company.
     const ownerWorkspace = application.kind === "staff" ? "organizer" : "company"
     const peerWorkspace = senderIsApplicant ? ownerWorkspace : "member"
-    await this.notifications.notify(String(peerId), `New message from ${userName}`, `/dashboard/${peerWorkspace}/messages`)
+    const path = `/dashboard/${peerWorkspace}/messages`
+    const subjectTitle = application.roleName ? `${application.roleName} · ${application.title}` : application.title
+    const preview = this.previewText(text)
+    await this.notifications.notify(
+      String(peerId),
+      `New message from ${userName}`,
+      path,
+      true,
+      (peer) =>
+        this.notifications.mail.sendNewMessageEmail(
+          peer.email,
+          peer.name,
+          userName,
+          subjectTitle,
+          preview,
+          path
+        )
+    )
     return this.view(message.toObject() as Lean<MessageDoc>, userId)
   }
 
@@ -170,6 +187,12 @@ export class EngagementService {
         lastAt: (message?.at ?? a.updatedAt).toISOString(),
       }
     })
+  }
+
+  private previewText(value: string, max = 180): string {
+    const normalized = value.trim().replace(/\s+/g, " ")
+    if (normalized.length <= max) return normalized
+    return `${normalized.slice(0, max - 3).trimEnd()}...`
   }
 
   private view(m: Lean<MessageDoc>, userId: string): MessageView {

@@ -127,10 +127,23 @@ export class ApplicationsService {
     // Tell the listing owner a new applicant arrived (bell only, no email, to avoid one email per applicant).
     // notify() catches its own errors, so a failed alert can never undo the application that was just saved.
     // console.debug("[applications] notify owner about new application", String(listing.ownerId), String(doc._id))
+    const path = "/dashboard/company/applications"
+    const notePreview = this.previewNote(dto.note)
     await this.notifications.notify(
       String(listing.ownerId),
       `${user!.name} applied to ${listing.title}`,
-      "/dashboard/company/applications"
+      path,
+      true,
+      (owner) =>
+        this.notifications.mail.sendApplicationReceivedEmail(
+          owner.email,
+          owner.name,
+          user!.name,
+          listing.title,
+          path,
+          undefined,
+          notePreview
+        )
     )
     // Map the database row to the public view so internal fields (like ownerId) never reach the browser.
     return applicationView(doc)
@@ -198,10 +211,23 @@ export class ApplicationsService {
     })
     // Tell the organizer someone applied for the role (bell only). notify() never throws.
     // console.debug("[applications] notify organizer about staff application", String(event.ownerId), role.role)
+    const path = "/dashboard/organizer/applications"
+    const notePreview = this.previewNote(dto.note)
     await this.notifications.notify(
       String(event.ownerId),
       `${user!.name} applied for ${role.role} at ${event.title}`,
-      "/dashboard/organizer/applications"
+      path,
+      true,
+      (owner) =>
+        this.notifications.mail.sendApplicationReceivedEmail(
+          owner.email,
+          owner.name,
+          user!.name,
+          event.title,
+          path,
+          role.role,
+          notePreview
+        )
     )
     // Only the public view leaves the server; ownerId and other internal fields stay hidden.
     return applicationView(doc)
@@ -375,6 +401,9 @@ export class ApplicationsService {
 
     // Pick the human wording for the alert: "hired" depends on kind (hired/accepted/confirmed), the rest come from LABELS.
     const label = dto.status === "hired" ? FINAL_LABEL[application.kind] : LABELS[dto.status]
+    const path =
+      application.kind === "proposal" ? "/dashboard/freelancer/proposals" : "/dashboard/member/applications"
+    const title = application.roleName ? `${application.roleName} · ${application.title}` : application.title
     // Tell the applicant. The last argument `true` also sends an email, because a decision on your
     // application matters enough to reach you outside the app. Staff applications name the role; others use the title.
     // console.debug("[applications] notify applicant of status", String(application.applicantId), dto.status)
@@ -382,8 +411,17 @@ export class ApplicationsService {
       String(application.applicantId),
       `Your application for ${application.roleName || application.title} was ${label}`,
       // Proposals belong to the freelancer workspace; job and staff applications belong to the member workspace.
-      application.kind === "proposal" ? "/dashboard/freelancer/proposals" : "/dashboard/member/applications",
-      true
+      path,
+      true,
+      (applicant) =>
+        this.notifications.mail.sendApplicationStatusEmail(
+          applicant.email,
+          applicant.name || application.applicantName,
+          title,
+          application.orgName,
+          label,
+          path
+        )
     )
     // Send back the fresh row from the conditional write, mapped to the public view.
     return applicationView(updated)
@@ -456,6 +494,13 @@ export class ApplicationsService {
    * Throws: 404 if the id is malformed or no application has it.
    * Permission checks are left to the caller, because the owner rule and the applicant rule are different.
    */
+  private previewNote(note?: string): string | undefined {
+    if (!note) return undefined
+    const normalized = note.trim().replace(/\s+/g, " ")
+    if (!normalized) return undefined
+    return normalized.length <= 240 ? normalized : `${normalized.slice(0, 237).trimEnd()}...`
+  }
+
   private async find(id: string): Promise<Lean<ApplicationDoc>> {
     // Bad ids become 404 here instead of a Mongo CastError (500).
     mustBeObjectId(id, "Application not found")

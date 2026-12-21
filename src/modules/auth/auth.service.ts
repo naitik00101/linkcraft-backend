@@ -23,13 +23,23 @@ import { randomUUID } from "node:crypto"
 
 import { isDuplicateKeyError } from "../../common/utils/query.util"
 
-import { ConflictException, ForbiddenException, Injectable, Logger, UnauthorizedException, BadRequestException } from "@nestjs/common"
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from "@nestjs/common"
 import { ConfigService } from "@nestjs/config"
 
 import { JwtService } from "@nestjs/jwt"
+import { InjectModel } from "@nestjs/mongoose"
 
 import * as bcrypt from "bcryptjs"
-import { Types } from "mongoose"
+import { Model, Types } from "mongoose"
 
 import type {
   AuthUser,
@@ -59,6 +69,7 @@ import type { UserDocument } from "../users/schemas/user.schema"
 import { UsersRepository } from "../users/users.repository"
 
 import type { IssuedSession } from "./interfaces/issued-session.interface"
+import { OAuthCode } from "./schemas/oauth-code.schema"
 import { SessionsRepository } from "./sessions.repository"
 
 import { mustExist, mustBeValid } from "../../common/errors/rules"
@@ -77,6 +88,8 @@ const PASSWORD_RESET_TTL_MS = HOUR_MS
 const ROTATION_GRACE_MS = 30_000
 // How long a Google OAuth code can be redeemed for a session before it is thrown away.
 const GOOGLE_CODE_TTL_MS = 60_000
+const MAX_FAILED_LOGINS = 5
+const LOGIN_LOCK_MS = 15 * 60 * 1000
 
 /**
  * Business rules for accounts and sessions.
@@ -93,12 +106,6 @@ export class AuthService {
   // bcrypt hash of a random value nobody knows. signIn compares against it when the email is
   // unknown, so "no such user" takes as long as "wrong password" and timing leaks nothing.
   private readonly decoyHash: string
-  // One-time codes handed out after a successful Google login, redeemed once by google/exchange.
-  // In-memory only: short-lived (60 s) and never needs to survive a restart or be shared across instances.
-  private readonly googleCodes = new Map<
-    string,
-    { userId: string; userAgent?: string; expiresAt: number }
-  >()
 
   /**
    * Nest creates one AuthService at startup and injects every dependency listed here.
@@ -108,6 +115,7 @@ export class AuthService {
   constructor(
     private readonly users: UsersRepository,
     private readonly sessions: SessionsRepository,
+    @InjectModel(OAuthCode.name) private readonly oauthCodes: Model<OAuthCode>,
     private readonly jwt: JwtService,
     private readonly mail: MailService,
     private readonly config: ConfigService<Env, true>
@@ -218,6 +226,10 @@ export class AuthService {
     const session = await this.startSession(verified.id, false, userAgent)
     // Save "last login" time; the profile and admin screens show it.
     await this.users.recordLogin(verified.id)
+    this.dispatch(
+      () => this.mail.sendWelcomeEmail(verified.email, verified.name, verified.roles),
+      "welcome email"
+    )
     return { message: "Email verified. You are signed in.", session }
   }
 
@@ -269,6 +281,12 @@ export class AuthService {
   ): Promise<{ user: AuthUser; session: IssuedSession }> {
     // passwordHash is select:false in the schema, so this query asks for it explicitly.
     const user = await this.users.findByEmailWithSecrets(dto.email)
+    if (user?.loginLockedUntil && user.loginLockedUntil > new Date()) {
+      throw new HttpException(
+        "Too many failed login attempts. Try again in 15 minutes or reset your password.",
+        HttpStatus.TOO_MANY_REQUESTS
+      )
+    }
     // Always run bcrypt.compare, even without a user. Comparing against the decoy hash costs the same
     // time, so the response time does not reveal whether the email is registered.
     const passwordMatches = await bcrypt.compare(
@@ -277,6 +295,9 @@ export class AuthService {
     )
     // this.logger.debug(`sign-in: ${dto.email} userFound=${Boolean(user)} passwordMatches=${passwordMatches}`)
     if (!user || !passwordMatches) {
+      if (user) {
+        await this.users.recordFailedLogin(user.id, MAX_FAILED_LOGINS, LOGIN_LOCK_MS)
+      }
       throw new UnauthorizedException("Invalid email or password")
     }
     // Checked only AFTER the password, so this hint is shown only to someone who knows the password.
@@ -286,7 +307,7 @@ export class AuthService {
 
     // remember=true → persistent session: longer refresh lifetime and cookies that survive a restart.
     const session = await this.startSession(user.id, Boolean(dto.remember), userAgent)
-    await this.users.recordLogin(user.id)
+    await this.users.resetLoginSecurity(user.id)
     return { user: this.toAuthUser(user), session }
   }
 
@@ -429,6 +450,10 @@ export class AuthService {
     mustBeValid(user, "This reset link is invalid or has expired")
     // No session is kept: the person resetting is not signed in on this request.
     await this.sessions.deleteAllForUser(user.id)
+    this.dispatch(
+      () => this.mail.sendPasswordChangedEmail(user.email, user.name),
+      "password changed email"
+    )
     return { message: "Password updated. You can log in now." }
   }
 
@@ -453,6 +478,11 @@ export class AuthService {
     // The hash is select:false by default; it is needed here to check the current password.
     const user = await this.users.findByIdWithSecrets(userId)
     mustExist(user, "User not found")
+    if (user.hasPassword === false) {
+      throw new BadRequestException(
+        "Your account uses Google Sign-In. Use Forgot password to set a password first."
+      )
+    }
 
     // Asking for the current password again stops someone at an unlocked, signed-in device from
     // quietly taking over the account.
@@ -465,6 +495,10 @@ export class AuthService {
     )
     // Keep this device's session (exceptId = sessionId) and delete all the others.
     await this.sessions.deleteAllForUser(user.id, sessionId)
+    this.dispatch(
+      () => this.mail.sendPasswordChangedEmail(user.email, user.name),
+      "password changed email"
+    )
     return { message: "Password changed. Your other devices were signed out." }
   }
 
@@ -607,26 +641,44 @@ export class AuthService {
    * @returns a random opaque code, valid once for GOOGLE_CODE_TTL_MS.
    */
   async loginWithGoogle(profile: GoogleProfile, userAgent?: string): Promise<string> {
-    let user = await this.users.findByEmail(profile.email)
+    const email = profile.email.trim().toLowerCase()
+    let user = await this.users.findByEmail(email)
+    let shouldSendWelcome = false
     if (!user) {
       user = await this.users.create({
-        email: profile.email,
+        email,
         name: profile.name,
-        // This account never uses a password; a random hash just satisfies the required field.
         passwordHash: await bcrypt.hash(randomUUID(), this.bcryptRounds),
         roles: ["member"],
         isEmailVerified: true,
+        hasPassword: false,
       })
+      shouldSendWelcome = true
     } else if (!user.isEmailVerified) {
-      // Google already proved this address, so unblock an account stuck waiting on its own verification email.
-      await this.users.markEmailVerified(user.id)
+      const claimed = await this.users.claimGoogleVerification(
+        user.id,
+        await bcrypt.hash(randomUUID(), this.bcryptRounds)
+      )
+      if (claimed) {
+        user = claimed
+        shouldSendWelcome = true
+      }
+    }
+
+    if (shouldSendWelcome) {
+      this.dispatch(
+        () => this.mail.sendWelcomeEmail(user.email, user.name, user.roles),
+        "welcome email"
+      )
     }
 
     const code = generateOpaqueToken()
-    const expiresAt = Date.now() + GOOGLE_CODE_TTL_MS
-    this.googleCodes.set(code, { userId: user.id, userAgent, expiresAt })
-    // Best-effort cleanup if the code is never redeemed; exchangeGoogleCode also checks expiresAt.
-    setTimeout(() => this.googleCodes.delete(code), GOOGLE_CODE_TTL_MS).unref()
+    await this.oauthCodes.create({
+      codeHash: hashToken(code),
+      userId: user.id,
+      userAgent: userAgent?.slice(0, 200),
+      expiresAt: new Date(Date.now() + GOOGLE_CODE_TTL_MS),
+    })
     return code
   }
 
@@ -641,10 +693,13 @@ export class AuthService {
     code: string,
     userAgent?: string
   ): Promise<{ user: AuthUser; session: IssuedSession }> {
-    const entry = this.googleCodes.get(code)
-    // Delete on first read: a code works exactly once, same as an email verification token.
-    this.googleCodes.delete(code)
-    if (!entry || entry.expiresAt < Date.now()) {
+    const entry = await this.oauthCodes
+      .findOneAndDelete({
+        codeHash: hashToken(code),
+        expiresAt: { $gt: new Date() },
+      })
+      .exec()
+    if (!entry) {
       throw new UnauthorizedException("This sign-in link is invalid or has expired")
     }
 
@@ -670,6 +725,7 @@ export class AuthService {
       name: safeName,
       roles: user.roles?.length ? user.roles : ["member"],
       isEmailVerified: user.isEmailVerified,
+      hasPassword: user.hasPassword !== false,
       // Dates travel in JSON as ISO strings; null when the user has never logged in.
       lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
     }
@@ -685,10 +741,14 @@ export class AuthService {
    * (the user can ask for the email again). The .catch also stops an "unhandled promise rejection",
    * which Node would otherwise report as a crash.
    */
-  private dispatch(send: () => Promise<void>, label: string): void {
-    send().catch((error: Error) => {
-      // this.logger.debug(error.stack)
-      this.logger.warn(`Failed to send ${label}: ${error.message}`)
-    })
+  private dispatch(send: () => Promise<void> | undefined, label: string): void {
+    try {
+      Promise.resolve(send()).catch((error: Error) => {
+        // this.logger.debug(error.stack)
+        this.logger.warn(`Failed to send ${label}: ${error.message}`)
+      })
+    } catch (error) {
+      this.logger.warn(`Failed to send ${label}: ${(error as Error).message}`)
+    }
   }
 }

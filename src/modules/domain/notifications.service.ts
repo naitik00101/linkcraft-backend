@@ -25,16 +25,27 @@ export class NotificationsService {
   constructor(
     @InjectModel(MODELS.notification) private readonly model: Model<NotificationDoc>,
     private readonly users: UsersRepository,
-    private readonly mail: MailService
+    readonly mail: MailService
   ) {}
 
   /** Creates an alert; with email=true also emails the user. */
-  async notify(userId: string, text: string, link: string, email = false): Promise<void> {
+  async notify(
+    userId: string,
+    text: string,
+    link: string,
+    email = false,
+    sendCustomEmail?: (user: { email: string; name: string }) => Promise<void>
+  ): Promise<void> {
     try {
       await this.model.create({ userId, text, link })
       if (!email) return
       const user = await this.users.findById(userId)
-      if (user) await this.mail.sendNotice(user.email, text, text, link)
+      if (!user) return
+      if (sendCustomEmail) {
+        await sendCustomEmail({ email: user.email, name: user.name ?? "" })
+      } else {
+        await this.mail.sendNotice(user.email, text, text, link)
+      }
     // A failed alert must not break the main action; check the log if bells or emails go missing.
     } catch (error) {
       this.logger.error(`notify failed: ${(error as Error).message}`)
