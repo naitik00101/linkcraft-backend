@@ -315,6 +315,8 @@ describe("Domain flows (e2e)", () => {
     await admin.agent.post(`/api/admin/orgs/${queue.body.data[0].id}/verify`).expect(200)
     const org = await company.agent.get("/api/orgs/me?kind=company").expect(200)
     expect(org.body.data.trust).toBe("verified")
+    const orgAlerts = await company.agent.get("/api/me/notifications").expect(200)
+    expect(orgAlerts.body.data.items[0]).toMatchObject({ link: "/dashboard/company/profile" })
 
     await stranger.agent
       .post("/api/reports")
@@ -382,6 +384,61 @@ describe("Domain flows (e2e)", () => {
     await stranger.agent.post("/api/saves").send({ targetType: "listing", targetId: target }).expect(404)
     await stranger.agent.post("/api/reports").send({ targetType: "listing", targetId: target, reason: "Late" }).expect(404)
     await stranger.agent.post("/api/reports").send({ targetType: "listing", targetId: "zzzzzzzzzzzzzzzzzzzzzzzz", reason: "Bad" }).expect(404)
+  })
+
+  it("notifications use matching workspace links and partial user records normalize safely", async () => {
+    const freelancer = await account("Fay Freelancer", ["freelancer"])
+    const project = await company.agent
+      .post("/api/listings")
+      .send({ type: "project", title: "Brand Refresh", description: "Update brand kit", mode: "remote", category: "Design" })
+      .expect(201)
+    const proposal = await freelancer.agent
+      .post(`/api/listings/${project.body.data.id}/applications`)
+      .send({ note: "Ready to help" })
+      .expect(201)
+    await company.agent.patch(`/api/applications/${proposal.body.data.id}/status`).send({ status: "shortlisted" }).expect(200)
+    const freelancerAlerts = await freelancer.agent.get("/api/me/notifications").expect(200)
+    expect(freelancerAlerts.body.data.items[0]).toMatchObject({ link: "/dashboard/freelancer/proposals" })
+
+    await freelancer.agent.post(`/api/applications/${proposal.body.data.id}/withdraw`).expect(200)
+    const companyAlerts = await company.agent.get("/api/me/notifications").expect(200)
+    expect(companyAlerts.body.data.items[0].text).toContain("withdrew")
+    expect(companyAlerts.body.data.items[0].link).toBe("/dashboard/company/applications")
+
+    const organizer = await account("Nora Notifier", ["organizer"])
+    await organizer.agent.post("/api/orgs/me").send({ kind: "organizer", name: "Nora Events" }).expect(201)
+    const event = await organizer.agent
+      .post("/api/events")
+      .send({
+        title: "Staffed Summit",
+        about: "Annual summit",
+        startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+        mode: "on-site",
+        category: "Design",
+        capacity: 5,
+        staffRoles: [{ role: "Host", slots: 1 }],
+      })
+      .expect(201)
+    await organizer.agent.post(`/api/events/${event.body.data.id}/publish`).expect(200)
+    const staffApp = await stranger.agent
+      .post(`/api/events/${event.body.data.id}/roles/${event.body.data.staffRoles[0].id}/applications`)
+      .send({})
+      .expect(201)
+    await stranger.agent.post(`/api/applications/${staffApp.body.data.id}/withdraw`).expect(200)
+    const organizerAlerts = await organizer.agent.get("/api/me/notifications").expect(200)
+    expect(organizerAlerts.body.data.items[0].text).toContain("withdrew")
+    expect(organizerAlerts.body.data.items[0].link).toBe("/dashboard/organizer/applications")
+
+    const partial = await account("Pat Partial", ["member"])
+    await app
+      .get<Connection>(getConnectionToken())
+      .collection("users")
+      .updateOne({ email: partial.email }, { $unset: { name: "" }, $set: { roles: [] } })
+    const me = await partial.agent.get("/api/auth/me").expect(200)
+    expect(me.body.data.name).toBe("patpartial")
+    expect(me.body.data.roles).toEqual(["member"])
+    const profile = await partial.agent.get("/api/profiles/me").expect(200)
+    expect(profile.body.data.name).toBe("patpartial")
   })
 
   it("signed-out visitors cannot use private endpoints", async () => {

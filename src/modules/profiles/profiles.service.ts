@@ -33,14 +33,17 @@ export class ProfilesService {
     if (existing) return existing
     const user = await this.users.findById(userId)
     mustExist(user, "Account not found")
+    // Normalize missing or empty name/roles on legacy or partial user records so profile creation and slugging never fail.
+    const safeName = user.name?.trim() || user.email?.split("@")[0] || "Member"
+    const roles: UserRole[] = user.roles?.length ? user.roles : ["member"]
     await this.model.updateOne(
       { userId },
       {
         $setOnInsert: {
           userId,
-          name: user.name,
-          slug: makeSlug(user.name),
-          isFreelancer: user.roles.includes("freelancer"),
+          name: safeName,
+          slug: makeSlug(safeName),
+          isFreelancer: roles.includes("freelancer"),
         },
       },
       { upsert: true }

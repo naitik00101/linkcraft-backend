@@ -648,11 +648,13 @@ export class AuthService {
    * passwordHash or token hashes can never be sent by accident.
    */
   private toAuthUser(user: UserDocument): AuthUser {
+    // Normalize missing or empty name/roles from legacy or partial DB records so clients never read undefined.
+    const safeName = user.name?.trim() || user.email?.split("@")[0] || "Member"
     return {
       id: user.id,
       email: user.email,
-      name: user.name,
-      roles: user.roles,
+      name: safeName,
+      roles: user.roles?.length ? user.roles : ["member"],
       isEmailVerified: user.isEmailVerified,
       // Dates travel in JSON as ISO strings; null when the user has never logged in.
       lastLoginAt: user.lastLoginAt?.toISOString() ?? null,

@@ -381,7 +381,8 @@ export class ApplicationsService {
     await this.notifications.notify(
       String(application.applicantId),
       `Your application for ${application.roleName || application.title} was ${label}`,
-      "/dashboard/member/applications",
+      // Proposals belong to the freelancer workspace; job and staff applications belong to the member workspace.
+      application.kind === "proposal" ? "/dashboard/freelancer/proposals" : "/dashboard/member/applications",
       true
     )
     // Send back the fresh row from the conditional write, mapped to the public view.
@@ -442,7 +443,8 @@ export class ApplicationsService {
     await this.notifications.notify(
       String(application.ownerId),
       `${application.applicantName} withdrew from ${application.roleName || application.title}`,
-      "/dashboard/company/applications"
+      // Staff withdrawals go to the organizer event inbox; listing applications and proposals go to the company inbox.
+      application.kind === "staff" ? "/dashboard/organizer/applications" : "/dashboard/company/applications"
     )
     return applicationView(updated)
   }

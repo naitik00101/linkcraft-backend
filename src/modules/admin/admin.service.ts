@@ -86,7 +86,8 @@ export class AdminService {
     await this.notifications.notify(
       String(org.ownerId),
       approve ? `${org.name} is now verified` : `Verification for ${org.name} was not approved`,
-      `/dashboard/${org.kind}/${org.kind === "company" ? "company" : "profile"}`,
+      // Company and organizer settings both live under /dashboard/<kind>/profile; /dashboard/company/company 404s.
+      `/dashboard/${org.kind}/profile`,
       true
     )
     return orgView(org)
