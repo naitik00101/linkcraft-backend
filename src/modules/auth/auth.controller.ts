@@ -53,7 +53,7 @@ import {
   ResetPasswordBody,
   SignInBody,
   SignUpBody,
-  VerifyEmailQuery,
+  VerifyEmailBody,
 } from "./dto/auth.dto"
 import type { GoogleProfile } from "./strategies/google.strategy"
 import type { AuthResponse, MessageResponse } from "@linkcraft/contracts"
@@ -90,24 +90,23 @@ export class AuthController {
   }
 
   /**
-   * GET /api/auth/verify-email?token=... — public.
-   * Throttle: global default (60 per minute per IP). The token is 64 random hex chars, so guessing is useless.
-   * Query: { token } (VerifyEmailSchema).
-   * Cookies: SETS lc_access, lc_refresh, lc_session (browser-session login, not "remember me").
+   * POST /api/auth/verify-email — public.
+   * Throttle: 10 per 10 minutes per IP (paired with a 5-attempt cap per OTP in AuthService).
+   * Body: { email, otp } (VerifyEmailSchema).
+   * Cookies: SETS lc_access, lc_refresh, lc_session (browser-session login).
    * Response: 200 { message }.
-   *
-   * passthrough: true lets the method set cookies on the Express response and still return a value,
-   * so ResponseInterceptor keeps wrapping the result as usual.
    */
   @Public()
-  @Get("verify-email")
+  @Throttle({ default: { limit: 10, ttl: 10 * 60_000 } })
+  @Post("verify-email")
+  @HttpCode(HttpStatus.OK)
   async verifyEmail(
-    @Query() query: VerifyEmailQuery,
+    @Body() body: VerifyEmailBody,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response
   ): Promise<MessageResponse> {
     // User-Agent is saved on the session so the user can recognise their devices.
-    const { message, session } = await this.auth.verifyEmail(query.token, req.get("user-agent"))
+    const { message, session } = await this.auth.verifyEmail(body, req.get("user-agent"))
     // Turn the new session into the three auth cookies on this response.
     this.cookies.set(res, session)
     return { message }

@@ -49,7 +49,10 @@ describe("Security (e2e)", () => {
     await app.get<Connection>(getConnectionToken()).dropDatabase()
     server = app.getHttpServer()
     await request(server).post("/api/auth/sign-up").send(user).expect(201)
-    await request(server).get("/api/auth/verify-email").query({ token: mailbox.verification }).expect(200)
+    await request(server)
+      .post("/api/auth/verify-email")
+      .send({ email: user.email, otp: mailbox.verification })
+      .expect(200)
   })
 
   afterAll(async () => {
@@ -62,7 +65,10 @@ describe("Security (e2e)", () => {
       .post("/api/auth/sign-in")
       .send({ email: { $ne: "" }, password: { $ne: "" } })
       .expect(400)
-    await request(server).get("/api/auth/verify-email?token[$ne]=x").expect(400)
+    await request(server)
+      .post("/api/auth/verify-email")
+      .send({ email: { $ne: "" }, otp: { $ne: "" } })
+      .expect(400)
     await request(server)
       .post("/api/auth/reset-password")
       .send({ token: { $ne: "" }, password: "Str0ng!Pass" })

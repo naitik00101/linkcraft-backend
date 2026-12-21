@@ -43,7 +43,10 @@ describe("Domain flows (e2e)", () => {
   async function account(name: string, roles: string[]): Promise<{ agent: Agent; id: string; email: string }> {
     const email = `${name.toLowerCase().replace(/\W/g, "")}@example.com`
     await request(server).post("/api/auth/sign-up").send({ name, email, password: "Str0ng!Pass", roles }).expect(201)
-    await request(server).get(`/api/auth/verify-email?token=${tokens.get(email)}`).expect(200)
+    await request(server)
+      .post("/api/auth/verify-email")
+      .send({ email, otp: tokens.get(email) })
+      .expect(200)
     const agent = request.agent(server)
     await agent.post("/api/auth/sign-in").send({ email, password: "Str0ng!Pass" }).expect(200)
     const me = await agent.get("/api/auth/me").expect(200)

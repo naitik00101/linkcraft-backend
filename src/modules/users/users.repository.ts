@@ -35,6 +35,14 @@ export class UsersRepository {
     return this.model.findOne({ email }).exec()
   }
 
+  /** Loads verification hash, expiry, and attempt counter for OTP verification. */
+  findByEmailWithVerification(email: string): Promise<UserDocument | null> {
+    return this.model
+      .findOne({ email })
+      .select("+emailVerificationTokenHash +emailVerificationExpires +emailVerificationAttempts")
+      .exec()
+  }
+
   findByEmailWithSecrets(email: string): Promise<UserDocument | null> {
     return this.model.findOne({ email }).select("+passwordHash").exec()
   }
@@ -47,15 +55,18 @@ export class UsersRepository {
     return this.model.create(input)
   }
 
-  verifyEmailByTokenHash(tokenHash: string): Promise<UserDocument | null> {
+  /** Marks the account verified only when the stored OTP hash matches and has not expired. */
+  verifyEmailByOtpHash(id: string, otpHash: string): Promise<UserDocument | null> {
     return this.model
       .findOneAndUpdate(
         {
-          emailVerificationTokenHash: tokenHash,
+          _id: id,
+          isEmailVerified: false,
+          emailVerificationTokenHash: otpHash,
           emailVerificationExpires: { $gt: new Date() },
         },
         {
-          $set: { isEmailVerified: true },
+          $set: { isEmailVerified: true, emailVerificationAttempts: 0 },
           $unset: { emailVerificationTokenHash: "", emailVerificationExpires: "" },
         },
         { new: true }
@@ -63,11 +74,39 @@ export class UsersRepository {
       .exec()
   }
 
+  /** Increments failed OTP guesses and burns the code once maxAttempts is reached. */
+  async recordVerificationFailure(id: string, maxAttempts: number): Promise<number> {
+    const updated = await this.model
+      .findOneAndUpdate(
+        { _id: id, isEmailVerified: false, emailVerificationTokenHash: { $exists: true } },
+        { $inc: { emailVerificationAttempts: 1 } },
+        { new: true }
+      )
+      .select("+emailVerificationAttempts")
+      .exec()
+    const attempts = updated?.emailVerificationAttempts ?? 0
+    if (attempts >= maxAttempts) {
+      await this.model
+        .updateOne(
+          { _id: id },
+          { $unset: { emailVerificationTokenHash: "", emailVerificationExpires: "" } }
+        )
+        .exec()
+    }
+    return attempts
+  }
+
   setEmailVerificationToken(id: string, tokenHash: string, expires: Date) {
     return this.model
       .updateOne(
         { _id: id },
-        { $set: { emailVerificationTokenHash: tokenHash, emailVerificationExpires: expires } }
+        {
+          $set: {
+            emailVerificationTokenHash: tokenHash,
+            emailVerificationExpires: expires,
+            emailVerificationAttempts: 0,
+          },
+        }
       )
       .exec()
   }

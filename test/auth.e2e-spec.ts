@@ -96,22 +96,54 @@ describe("Auth (e2e)", () => {
       .expect(400)
   })
 
-  it("signs up, blocks login until verified, then verifies once", async () => {
+  it("signs up, blocks login until verified, then verifies once with 6-digit OTP", async () => {
     await request(server).post("/api/auth/sign-up").send(credentials).expect(201)
-    expect(mailbox.verification).toHaveLength(64)
+    expect(mailbox.verification).toMatch(/^\d{6}$/)
     await request(server).post("/api/auth/sign-up").send(credentials).expect(409)
     await request(server)
       .post("/api/auth/sign-in")
       .send({ email: credentials.email, password })
       .expect(403)
     await request(server)
-      .get("/api/auth/verify-email")
-      .query({ token: mailbox.verification })
+      .post("/api/auth/verify-email")
+      .send({ email: credentials.email, otp: "000000" === mailbox.verification ? "111111" : "000000" })
+      .expect(400)
+    await request(server)
+      .post("/api/auth/verify-email")
+      .send({ email: credentials.email, otp: mailbox.verification })
       .expect(200)
     await request(server)
-      .get("/api/auth/verify-email")
-      .query({ token: mailbox.verification })
+      .post("/api/auth/verify-email")
+      .send({ email: credentials.email, otp: mailbox.verification })
       .expect(400)
+  })
+
+  it("burns the OTP after 5 wrong guesses until a new code is requested", async () => {
+    const temp = { ...credentials, email: "otp-lock@example.com" }
+    await request(server).post("/api/auth/sign-up").send(temp).expect(201)
+    const firstOtp = mailbox.verification
+    const wrongOtp = firstOtp === "999999" ? "888888" : "999999"
+
+    for (let i = 0; i < 5; i += 1) {
+      await request(server)
+        .post("/api/auth/verify-email")
+        .send({ email: temp.email, otp: wrongOtp })
+        .expect(400)
+    }
+    // Even the real first OTP is burned now until resend-verification issues a new one.
+    await request(server)
+      .post("/api/auth/verify-email")
+      .send({ email: temp.email, otp: firstOtp })
+      .expect(400)
+
+    await request(server)
+      .post("/api/auth/resend-verification")
+      .send({ email: temp.email })
+      .expect(200)
+    await request(server)
+      .post("/api/auth/verify-email")
+      .send({ email: temp.email, otp: mailbox.verification })
+      .expect(200)
   })
 
   it("rejects wrong credentials without revealing which part", async () => {

@@ -39,12 +39,14 @@ import type {
   ResetPasswordDto,
   SignInDto,
   SignUpDto,
+  VerifyEmailDto,
 } from "@linkcraft/contracts"
 
 import type { GoogleProfile } from "./strategies/google.strategy"
 
 import {
   generateOpaqueToken,
+  generateOtp,
   hashToken,
   safeEqual,
 } from "../../common/utils/token.util"
@@ -64,8 +66,9 @@ import { mustExist, mustBeValid } from "../../common/errors/rules"
 
 // One hour in milliseconds; the lifetimes below are built from it so they read like plain English.
 const HOUR_MS = 60 * 60 * 1000
-// Email verification links stay valid for 24 hours (the email itself tells the user the same).
-const VERIFICATION_TTL_MS = 24 * HOUR_MS
+// Email verification OTP codes expire after 10 minutes and allow at most 5 wrong tries.
+const VERIFICATION_TTL_MS = 10 * 60 * 1000
+const MAX_OTP_ATTEMPTS = 5
 // Reset links hand over the whole account, so they live much shorter: 1 hour.
 const PASSWORD_RESET_TTL_MS = HOUR_MS
 // After a refresh, the token that was just replaced is still tolerated for 30 seconds.
@@ -140,8 +143,8 @@ export class AuthService {
       throw new ConflictException("An account with this email already exists")
     }
 
-    // 32 random bytes as 64 hex chars. The raw value goes into the email link; only its hash is saved.
-    const verificationToken = generateOpaqueToken()
+    // 6-digit numeric OTP. The raw digits go in the email; only the email-scoped SHA-256 hash is saved.
+    const otp = generateOtp()
     // Declared outside the try block so it can still be used after the try/catch.
     let user: UserDocument
     try {
@@ -152,9 +155,9 @@ export class AuthService {
         passwordHash: await bcrypt.hash(dto.password, this.bcryptRounds),
         // new Set drops duplicates in case the form sent the same role twice.
         roles: [...new Set(dto.roles)],
-        // Store the HASH only. verifyEmail later hashes the link token and looks for this value.
-        emailVerificationTokenHash: hashToken(verificationToken),
-        // The link stops working 24 h from now; verifyEmailByTokenHash filters out expired tokens.
+        // Store the HASH only. verifyEmail later hashes email + otp and compares in constant time.
+        emailVerificationTokenHash: this.hashOtp(dto.email, otp),
+        // The code stops working 10 minutes from now.
         emailVerificationExpires: new Date(Date.now() + VERIFICATION_TTL_MS),
       })
     } catch (error) {
@@ -167,73 +170,84 @@ export class AuthService {
       throw error
     }
 
-    // this.logger.debug(`sign-up: created user ${user.id} (${user.email}), sending verification email`)
+    // this.logger.debug(`sign-up: created user ${user.id} (${user.email}), sending verification OTP`)
     // Fire-and-forget: the email is not awaited. dispatch() logs a warning if sending fails.
     this.dispatch(
-      () => this.mail.sendVerificationEmail(user.email, user.name, verificationToken),
+      () => this.mail.sendVerificationEmail(user.email, user.name, otp),
       "verification email"
     )
-    return { message: "Account created. Check your email to verify it." }
+    return { message: "Account created. Check your email for the 6-digit code." }
   }
 
   /**
-   * Consumes the verification token and signs the user in, so they land on the dashboard without a second step.
+   * Verifies a 6-digit email OTP and signs the user in so they can head straight to onboarding.
    *
-   * Flow: GET /api/auth/verify-email?token=... → hash the token → find a user with that hash that has
-   *       not expired → mark verified + delete the token (one atomic update) → new session → cookies.
-   *
-   * @param token - raw token copied from the email link.
-   * @param userAgent - browser User-Agent header, saved on the session so devices can be told apart.
-   * @returns a message plus the new session tokens (the controller turns them into cookies).
-   * @throws BadRequestException (400) when the token is unknown, already used, or expired.
-   *
-   * Why the link is single-use: the same query that marks the account verified also removes the
-   * token hash, so a second click (even at the exact same time) finds nothing.
+   * Flow: POST /api/auth/verify-email { email, otp } → load verification hash/attempts → check expiry →
+   *       constant-time compare (burning the OTP after 5 wrong guesses) → mark verified → new Session → cookies.
    */
   async verifyEmail(
-    token: string,
+    dto: VerifyEmailDto,
     userAgent?: string
   ): Promise<{ message: string; session: IssuedSession }> {
-    // Raw tokens are never stored, so look the user up by the hash of what the link carried.
-    const user = await this.users.verifyEmailByTokenHash(hashToken(token))
-    // console.debug("[auth] verify-email token matched a user:", Boolean(user))
-    // null = no match (wrong, used or expired token) → 400 with a message the page can show.
-    mustBeValid(user, "This verification link is invalid or has expired")
+    const candidate = await this.users.findByEmailWithVerification(dto.email)
+    // console.debug("[auth] verify-email candidate found:", Boolean(candidate))
+    if (
+      !candidate ||
+      candidate.isEmailVerified ||
+      !candidate.emailVerificationTokenHash ||
+      !candidate.emailVerificationExpires ||
+      candidate.emailVerificationExpires <= new Date()
+    ) {
+      throw new BadRequestException("This verification code is invalid or has expired")
+    }
+
+    const expectedHash = this.hashOtp(dto.email, dto.otp)
+    if (!safeEqual(candidate.emailVerificationTokenHash, expectedHash)) {
+      const attempts = await this.users.recordVerificationFailure(candidate.id, MAX_OTP_ATTEMPTS)
+      if (attempts >= MAX_OTP_ATTEMPTS) {
+        throw new BadRequestException("Too many wrong attempts. Request a new verification code.")
+      }
+      throw new BadRequestException("This verification code is invalid or has expired")
+    }
+
+    // Atomic conditional write ensures two simultaneous submits cannot consume the same OTP twice.
+    const verified = await this.users.verifyEmailByOtpHash(candidate.id, expectedHash)
+    mustBeValid(verified, "This verification code is invalid or has expired")
+
     // persistent=false: browser-session cookies, because the user never ticked "keep me signed in".
-    const session = await this.startSession(user.id, false, userAgent)
+    const session = await this.startSession(verified.id, false, userAgent)
     // Save "last login" time; the profile and admin screens show it.
-    await this.users.recordLogin(user.id)
+    await this.users.recordLogin(verified.id)
     return { message: "Email verified. You are signed in.", session }
   }
 
   /**
-   * Sends a fresh verification link to an account that is not verified yet.
-   *
-   * @param email - validated, lowercased email from the body.
-   * @returns the same message every time: email unknown, already verified, or link sent.
-   *
-   * Why always the same message: a different answer would let anyone test which emails are
-   * registered (account enumeration). The route is also throttled to 3 calls per hour per IP.
-   * Saving a new token hash overwrites the old one, so any earlier link stops working.
+   * Sends a fresh 6-digit verification code to an account that is not verified yet.
+   * Always returns the same generic message to prevent email enumeration.
    */
   async resendVerification(email: string): Promise<MessageResponse> {
     const user = await this.users.findByEmail(email)
     // this.logger.debug(`resend-verification: ${email} found=${Boolean(user)} verified=${user?.isEmailVerified}`)
-    // Only unverified accounts get a link; unknown or already verified emails quietly do nothing.
+    // Only unverified accounts get a code; unknown or already verified emails quietly do nothing.
     if (user && !user.isEmailVerified) {
-      const token = generateOpaqueToken()
-      // Replace the stored hash + expiry, so the previous link is dead from now on.
+      const otp = generateOtp()
+      // Replace the stored hash + expiry and reset attempts to 0, so the old code is dead.
       await this.users.setEmailVerificationToken(
         user.id,
-        hashToken(token),
+        this.hashOtp(user.email, otp),
         new Date(Date.now() + VERIFICATION_TTL_MS)
       )
       this.dispatch(
-        () => this.mail.sendVerificationEmail(user.email, user.name, token),
+        () => this.mail.sendVerificationEmail(user.email, user.name, otp),
         "verification email"
       )
     }
-    return { message: "If the account needs verification, a new link has been sent." }
+    return { message: "If the account needs verification, a new code has been sent." }
+  }
+
+  /** Binds the 6-digit OTP to the account email so hashes cannot be compared across users. */
+  private hashOtp(email: string, otp: string): string {
+    return hashToken(`${email.toLowerCase()}:${otp}`)
   }
 
   /**

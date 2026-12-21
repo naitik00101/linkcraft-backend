@@ -36,7 +36,7 @@ Base URL `http://localhost:4000/api`. The web app proxies `/api/*` to it (`API_O
 | Route | Auth | Purpose |
 | --- | --- | --- |
 | `POST /auth/sign-up` | public | Create account with `name`, `email`, `password`, `roles[]` |
-| `GET /auth/verify-email?token=` | public | Verify email |
+| `POST /auth/verify-email` | public | Verify email with 6-digit OTP |
 | `POST /auth/resend-verification` | public | Send a new verification link |
 | `POST /auth/sign-in` | public | Returns the user and sets the session cookies; `remember` keeps it for 30 days |
 | `POST /auth/refresh` | refresh cookie | Rotate the session cookies |

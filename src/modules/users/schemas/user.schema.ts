@@ -32,6 +32,9 @@ export class User {
   @Prop({ select: false })
   emailVerificationExpires?: Date
 
+  @Prop({ select: false, default: 0 })
+  emailVerificationAttempts?: number
+
   @Prop({ select: false, index: true, sparse: true })
   passwordResetTokenHash?: string
 

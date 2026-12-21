@@ -42,8 +42,14 @@ export const SignInSchema = z.object({
   remember: z.boolean().optional(),
 })
 
+export const otpSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{6}$/, "Enter the 6-digit verification code.")
+
 export const VerifyEmailSchema = z.object({
-  token: z.string().min(1),
+  email: emailSchema,
+  otp: otpSchema,
 })
 
 export const ResendVerificationSchema = z.object({
