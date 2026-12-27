@@ -445,6 +445,32 @@ export function newMessageEmail(params: {
   })
 }
 
+export function projectInviteEmail(params: {
+  recipientName: string
+  orgName: string
+  listingTitle: string
+  note?: string
+  link: string
+}): RenderedEmail {
+  const recipient = params.recipientName.trim() || "there"
+  const note = params.note?.trim()
+  return renderLayout({
+    subject: `${params.orgName} invited you to apply: ${params.listingTitle}`,
+    badge: { label: "Project Invite", tone: "info" },
+    heading: `Invitation from ${params.orgName}`,
+    paragraphs: [
+      `Hi ${recipient}, ${params.orgName} invited you to send a proposal for ${params.listingTitle}.`,
+    ],
+    details: [
+      { label: "Company", value: params.orgName },
+      { label: "Opportunity", value: params.listingTitle },
+    ],
+    quote: note,
+    cta: { label: "View project & apply", url: params.link },
+    footerNote: "You received this email because your LinkCraft profile is listed in the Freelancers directory.",
+  })
+}
+
 export function noticeEmail(params: {
   subject: string
   heading: string

@@ -8,14 +8,15 @@ import { ConfigModule, ConfigService } from "@nestjs/config"
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from "@nestjs/core"
 import { MongooseModule } from "@nestjs/mongoose"
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler"
+import type { Connection } from "mongoose"
 import { ZodValidationPipe } from "nestjs-zod"
 
 import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter"
 import { JwtAuthGuard } from "./common/guards/jwt-auth.guard"
 import { RolesGuard } from "./common/guards/roles.guard"
 import { SameOriginGuard } from "./common/guards/same-origin.guard"
-import { LoggingInterceptor } from "./common/interceptors/logging.interceptor"
 import { ResponseInterceptor } from "./common/interceptors/response.interceptor"
+import { logQuery } from "./common/logger/app.logger"
 import { Env, validateEnv } from "./config/env.validation"
 import { HealthController } from "./health/health.controller"
 import { AdminModule } from "./modules/admin/admin.module"
@@ -24,6 +25,7 @@ import { AuthModule } from "./modules/auth/auth.module"
 import { DomainModule } from "./modules/domain/domain.module"
 import { EngagementModule } from "./modules/engagement/engagement.module"
 import { EventsModule } from "./modules/events/events.module"
+import { InvitesModule } from "./modules/invites/invites.module"
 import { ListingsModule } from "./modules/listings/listings.module"
 import { OrgsModule } from "./modules/orgs/orgs.module"
 import { ProfilesModule } from "./modules/profiles/profiles.module"
@@ -43,6 +45,9 @@ import { ProfilesModule } from "./modules/profiles/profiles.module"
       useFactory: (config: ConfigService<Env, true>) => ({
         uri: config.get("MONGODB_URI", { infer: true }),
         serverSelectionTimeoutMS: 10_000,
+        onConnectionCreate: (connection: Connection) => {
+          if (config.get("NODE_ENV", { infer: true }) !== "production") connection.set("debug", logQuery)
+        },
       }),
     }),
     // Cap each client at 60 requests per minute in normal environments; disabled in tests so suites don't flake.
@@ -61,6 +66,7 @@ import { ProfilesModule } from "./modules/profiles/profiles.module"
     ApplicationsModule,
     EventsModule,
     EngagementModule,
+    InvitesModule,
     AdminModule,
   ],
   controllers: [HealthController],
@@ -69,7 +75,6 @@ import { ProfilesModule } from "./modules/profiles/profiles.module"
   providers: [
     { provide: APP_PIPE, useClass: ZodValidationPipe },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
-    { provide: APP_INTERCEPTOR, useClass: LoggingInterceptor },
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
     { provide: APP_GUARD, useClass: SameOriginGuard },
     { provide: APP_GUARD, useClass: ThrottlerGuard },

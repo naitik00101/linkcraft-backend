@@ -31,6 +31,8 @@ export class Session {
   // MongoDB TTL index (expires: 0) deletes the document automatically once expiresAt is reached.
   @Prop({ required: true, expires: 0 })
   expiresAt!: Date
+
+  createdAt!: Date
 }
 
 export type SessionDocument = HydratedDocument<Session>

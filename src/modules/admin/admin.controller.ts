@@ -3,6 +3,7 @@
  */
 
 import { Body, Controller, Get, HttpCode, Param, Post, Query } from "@nestjs/common"
+import { Throttle } from "@nestjs/throttler"
 
 
 import { CurrentUser } from "../../common/decorators/current-user.decorator"
@@ -19,6 +20,7 @@ export class AdminController {
   constructor(private readonly admin: AdminService) {}
 
   /** Open to any signed-in user (no @Roles('admin')) so members can flag abusive listings or orgs. */
+  @Throttle({ default: { limit: 10, ttl: 60 * 60_000 } })
   @Post("reports")
   @HttpCode(200)
   report(@CurrentUser("id") userId: string, @Body() body: ReportBody) {
@@ -97,5 +99,26 @@ export class AdminController {
   @Get("admin/listings")
   listings(@Query() query: AdminPageQueryDto) {
     return this.admin.listListings(query)
+  }
+
+  @Roles("admin")
+  @Get("admin/events")
+  events(@Query() query: AdminPageQueryDto) {
+    return this.admin.listEvents(query)
+  }
+
+  @Roles("admin")
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post("admin/events/:id/cancel")
+  @HttpCode(200)
+  cancelEvent(@CurrentUser("id") adminId: string, @Param("id") id: string) {
+    return this.admin.cancelEvent(adminId, id)
+  }
+
+  @Roles("admin")
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Get("admin/stats")
+  stats() {
+    return this.admin.stats()
   }
 }

@@ -25,6 +25,7 @@ import {
   Query,
   Req,
   Res,
+  UseFilters,
   UseGuards,
 } from "@nestjs/common"
 
@@ -37,6 +38,7 @@ import { AUTH_COOKIES } from "@linkcraft/contracts"
 import { CurrentUser } from "../../common/decorators/current-user.decorator"
 
 import { Public } from "../../common/decorators/public.decorator"
+import { GoogleCallbackFilter } from "../../common/filters/google-callback.filter"
 import { GoogleAuthGuard } from "../../common/guards/google-auth.guard"
 
 import type { AuthenticatedUser } from "../../common/interfaces/authenticated-user.interface"
@@ -170,12 +172,14 @@ export class AuthController {
    * the frontend, which calls POST /api/auth/google/exchange (through the proxy) to get real cookies.
    */
   @Public()
+  @UseFilters(GoogleCallbackFilter)
   @UseGuards(GoogleAuthGuard)
   @Get("google/callback")
   async googleCallback(@Req() req: Request, @Res() res: Response): Promise<void> {
     const profile = req.user as GoogleProfile
     const code = await this.auth.loginWithGoogle(profile, req.get("user-agent"))
-    const next = typeof req.query.state === "string" ? req.query.state : undefined
+    const state = typeof req.query.state === "string" ? req.query.state : ""
+    const next = state.slice(state.indexOf(".") + 1)
     const frontendUrl = this.config.get("FRONTEND_URL", { infer: true })
     const redirectUrl = new URL("/auth/google/callback", frontendUrl)
     redirectUrl.searchParams.set("code", code)
@@ -299,11 +303,12 @@ export class AuthController {
 
   /**
    * POST /api/auth/change-password — signed-in only.
-   * Throttle: global default.
+   * Throttle: 5 per 10 minutes per IP, to slow down guessing of the current password.
    * Body: { currentPassword, newPassword }.
    * Cookies: none changed. This device keeps its session; all other sessions are deleted.
    * Response: 200 { message }, or 400 when currentPassword is wrong.
    */
+  @Throttle({ default: { limit: 5, ttl: 10 * 60_000 } })
   @Post("change-password")
   @HttpCode(HttpStatus.OK)
   changePassword(@CurrentUser() user: AuthenticatedUser, @Body() body: ChangePasswordBody) {

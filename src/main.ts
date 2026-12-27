@@ -9,11 +9,14 @@ import type { NestExpressApplication } from "@nestjs/platform-express"
 
 import { AppModule } from "./app.module"
 import { setupApp } from "./app.setup"
+import { AppLogger } from "./common/logger/app.logger"
 import type { Env } from "./config/env.validation"
 
 /** Boots the HTTP server on the PORT from the validated environment. */
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule)
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    logger: new AppLogger({ depth: null, maxArrayLength: Infinity, maxStringLength: Infinity }),
+  })
   setupApp(app)
 
   const port = app.get<ConfigService<Env, true>>(ConfigService).get("PORT", { infer: true })

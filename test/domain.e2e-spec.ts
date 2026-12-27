@@ -88,6 +88,9 @@ const mailStub = {
   sendNewMessageEmail: async (to: string, _recipientName: string, senderName: string) => {
     notices.push({ to, subject: `New message from ${senderName}`, kind: "new-message" })
   },
+  sendProjectInviteEmail: async (to: string, _recipientName: string, orgName: string, listingTitle: string) => {
+    notices.push({ to, subject: `${orgName} invited you to apply: ${listingTitle}`, kind: "project-invite" })
+  },
   sendNotice: async (to: string, subject: string) => {
     notices.push({ to, subject, kind: "notice" })
   },
@@ -140,7 +143,8 @@ describe("Domain flows (e2e)", () => {
   let applicationId = ""
 
   it("profiles: created on first read, completeness rises, freelancer list is public", async () => {
-    member = await account("Meera Member", ["member", "freelancer"])
+    member = await account("Meera Member", ["member"])
+    await member.agent.post("/api/me/roles").send({ role: "freelancer" }).expect(200)
     const first = await member.agent.get("/api/profiles/me").expect(200)
     expect(first.body.data.completeness).toBe(0)
 
@@ -507,6 +511,49 @@ describe("Domain flows (e2e)", () => {
     expect(me.body.data.roles).toEqual(["member"])
     const profile = await partial.agent.get("/api/profiles/me").expect(200)
     expect(profile.body.data.name).toBe("patpartial")
+  })
+
+  it("admin: lists events in every status, cancels with attendee notice, and serves stats", async () => {
+    const admin = await account("Cara Canceller", ["member"])
+    await users.addRole(admin.id, "admin")
+    const organizer = await account("Ezra Events", ["organizer"])
+    await organizer.agent.post("/api/orgs/me").send({ kind: "organizer", name: "Ezra Events" }).expect(201)
+    const created = await organizer.agent
+      .post("/api/events")
+      .send({
+        title: "Admin Cancel Day",
+        about: "To be cancelled",
+        startsAt: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+        mode: "remote",
+        category: "Design",
+        capacity: 5,
+        staffRoles: [],
+      })
+      .expect(201)
+    const id = created.body.data.id
+    await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
+    await request(server).post(`/api/events/${id}/registrations`).send({ name: "Gia Guest", email: "gia@example.com" }).expect(201)
+
+    const published = await admin.agent.get("/api/admin/events?status=published").expect(200)
+    expect(published.body.data.items.map((e: { id: string }) => e.id)).toContain(id)
+
+    await member.agent.post(`/api/admin/events/${id}/cancel`).expect(403)
+    await admin.agent.post(`/api/admin/events/${id}/cancel`).expect(200)
+    await admin.agent.post(`/api/admin/events/${id}/cancel`).expect(409)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(notices.some((n) => n.to === "gia@example.com" && n.kind === "event-cancelled")).toBe(true)
+    const cancelled = await admin.agent.get("/api/admin/events?status=cancelled").expect(200)
+    expect(cancelled.body.data.items.map((e: { id: string }) => e.id)).toContain(id)
+    const audit = await admin.agent.get("/api/admin/audit").expect(200)
+    expect(audit.body.data.items[0]).toMatchObject({ action: "event.cancel", targetId: id })
+
+    await member.agent.get("/api/admin/stats").expect(403)
+    const stats = await admin.agent.get("/api/admin/stats").expect(200)
+    expect(stats.body.data.users).toBeGreaterThan(0)
+    expect(stats.body.data.events.cancelled).toBeGreaterThanOrEqual(1)
+    expect(Object.keys(stats.body.data.listings).sort()).toEqual(["closed", "open", "removed"])
+    expect(Object.keys(stats.body.data.orgs).sort()).toEqual(["pending", "unverified", "verified"])
+    expect(Object.keys(stats.body.data.reports).sort()).toEqual(["dismissed", "open", "resolved"])
   })
 
   it("signed-out visitors cannot use private endpoints", async () => {

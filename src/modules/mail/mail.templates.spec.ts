@@ -9,6 +9,7 @@ import {
   orgVerificationEmail,
   passwordChangedEmail,
   passwordResetEmail,
+  projectInviteEmail,
   verificationOtpEmail,
   welcomeEmail,
 } from "./mail.templates"
@@ -234,5 +235,21 @@ describe("mail templates", () => {
     })
     expect(fallback.html).toContain("Open LinkCraft")
     expect(fallback.text).toContain("Open LinkCraft: https://app.linkcraft.dev/dashboard")
+  })
+
+  it("renders projectInviteEmail with org, listing, note, link, and escaping", () => {
+    const email = projectInviteEmail({
+      recipientName: `Fay ${XSS_PAYLOAD}`,
+      orgName: `Acme Studio ${XSS_PAYLOAD}`,
+      listingTitle: `Brand refresh ${XSS_PAYLOAD}`,
+      note: `Loved your typography work ${XSS_PAYLOAD}`,
+      link: "https://app.linkcraft.dev/opportunities/123",
+    })
+
+    expect(email.subject).toContain("invited you to apply: Brand refresh")
+    expect(email.html).toContain("https://app.linkcraft.dev/opportunities/123")
+    expect(email.html).not.toContain("<script>")
+    expect(email.text).toContain("Loved your typography work")
+    expect(email.text).toContain("https://app.linkcraft.dev/opportunities/123")
   })
 })

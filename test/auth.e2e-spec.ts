@@ -37,7 +37,7 @@ const credentials = {
   name: "Aarav Sharma",
   email: "Aarav@Example.com",
   password: "Str0ng!Pass",
-  roles: ["member", "freelancer"],
+  roles: ["freelancer"],
 }
 
 function setCookie(res: request.Response, name: string): string | undefined {
@@ -105,7 +105,7 @@ describe("Auth (e2e)", () => {
   it("signs up, blocks login until verified, then verifies once with 6-digit OTP", async () => {
     await request(server).post("/api/auth/sign-up").send(credentials).expect(201)
     expect(mailbox.verification).toMatch(/^\d{6}$/)
-    await request(server).post("/api/auth/sign-up").send(credentials).expect(409)
+    await request(server).post("/api/auth/sign-up").send(credentials).expect(201)
     await request(server)
       .post("/api/auth/sign-in")
       .send({ email: credentials.email, password })
@@ -122,6 +122,7 @@ describe("Auth (e2e)", () => {
       .post("/api/auth/verify-email")
       .send({ email: credentials.email, otp: mailbox.verification })
       .expect(400)
+    await request(server).post("/api/auth/sign-up").send(credentials).expect(409)
   })
 
   it("burns the OTP after 5 wrong guesses until a new code is requested", async () => {
@@ -170,7 +171,7 @@ describe("Auth (e2e)", () => {
 
     expect(res.body.data.user).toMatchObject({
       email: "aarav@example.com",
-      roles: ["member", "freelancer"],
+      roles: ["freelancer"],
       hasPassword: true,
     })
     expect(res.body.data.tokens).toBeUndefined()
@@ -349,6 +350,79 @@ describe("Auth (e2e)", () => {
       .post("/api/auth/change-password")
       .send({ currentPassword: "AnyPassword!1", newPassword: "N3w!Password" })
       .expect(400)
+  })
+
+  it("lets the real owner replace a pending sign-up's password, and a reset verifies the email", async () => {
+    const victim = { ...credentials, email: "victim@example.com" }
+    const attackerPassword = "Att4cker!Pass"
+    await request(server).post("/api/auth/sign-up").send({ ...victim, password: attackerPassword }).expect(201)
+    await request(server).post("/api/auth/sign-up").send(victim).expect(201)
+    await request(server)
+      .post("/api/auth/verify-email")
+      .send({ email: victim.email, otp: mailbox.verification })
+      .expect(200)
+    await request(server)
+      .post("/api/auth/sign-in")
+      .send({ email: victim.email, password: attackerPassword })
+      .expect(401)
+    await request(server)
+      .post("/api/auth/sign-in")
+      .send({ email: victim.email, password: victim.password })
+      .expect(200)
+
+    const pending = { ...credentials, email: "pending-reset@example.com" }
+    await request(server).post("/api/auth/sign-up").send(pending).expect(201)
+    await request(server).post("/api/auth/forgot-password").send({ email: pending.email }).expect(200)
+    await request(server)
+      .post("/api/auth/reset-password")
+      .send({ token: mailbox.reset, password: "N3w!Password" })
+      .expect(200)
+    await request(server)
+      .post("/api/auth/sign-in")
+      .send({ email: pending.email, password: "N3w!Password" })
+      .expect(200)
+  })
+
+  it("never lets parallel OTP guesses go over the 5-attempt cap", async () => {
+    const temp = { ...credentials, email: "otp-race@example.com" }
+    await request(server).post("/api/auth/sign-up").send(temp).expect(201)
+    const otp = mailbox.verification
+    const wrongOtp = otp === "999999" ? "888888" : "999999"
+
+    const guesses = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        request(server).post("/api/auth/verify-email").send({ email: temp.email, otp: wrongOtp })
+      )
+    )
+    expect(guesses.every((res) => res.status === 400)).toBe(true)
+    const stored = await app
+      .get<Connection>(getConnectionToken())
+      .collection("users")
+      .findOne({ email: temp.email })
+    expect(stored?.emailVerificationAttempts).toBe(5)
+
+    await request(server)
+      .post("/api/auth/verify-email")
+      .send({ email: temp.email, otp })
+      .expect(400)
+  })
+
+  it("binds the Google OAuth state to a nonce cookie", async () => {
+    const start = await request(server).get("/api/auth/google?next=/dashboard").expect(302)
+    const nonce = cookieValue(start, "lc_oauth_state")
+    expect(setCookie(start, "lc_oauth_state")).toMatch(/HttpOnly/)
+    expect(new URL(start.headers.location).searchParams.get("state")).toBe(`${nonce}./dashboard`)
+
+    const forged = await request(server)
+      .get(`/api/auth/google/callback?code=forged&state=${nonce}./dashboard`)
+      .expect(302)
+    expect(forged.headers.location).toBe("http://localhost:3000/login?error=google")
+
+    const cancelled = await request(server)
+      .get(`/api/auth/google/callback?error=access_denied&state=${nonce}./dashboard`)
+      .set("Cookie", `lc_oauth_state=${nonce}`)
+      .expect(302)
+    expect(cancelled.headers.location).toBe("http://localhost:3000/login?error=google")
   })
 
   it("never leaks internal details on unknown routes", async () => {

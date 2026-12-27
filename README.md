@@ -27,7 +27,7 @@ Set `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` (32+ characters each) in `.env`
 
 ## Web app settings
 
-Set `FRONTEND_URL` and `ALLOWED_ORIGINS` to the web app's origin (default `http://localhost:3000`). If the web app runs on another port, change both.
+Set `FRONTEND_URL` to the web app's URL (default `http://localhost:3000`). It is the one place to change it: email links, the Google sign-in redirect and the allowed origins all use it. `ALLOWED_ORIGINS` only lists extra origins.
 
 ## Auth, routes and production notes
 
@@ -74,7 +74,7 @@ Requirements for production:
 
 ### Allowed origins
 
-Writes (`POST`, `PUT`, `PATCH`, `DELETE`) must be JSON, and a request that carries an `Origin` header must match `ALLOWED_ORIGINS`: a comma-separated list of bare origins (scheme, host, port; no path, no `*`). It defaults to the origin of `FRONTEND_URL` and must include it. Production refuses any origin that is not `https`. For development, list `http://localhost:3000` and `http://127.0.0.1:3000` if you open the site on both. Requests with no `Origin` (curl, server to server) pass; browsers send one on cross-site writes, and the cookies are `SameSite=Lax` as a second layer.
+Writes (`POST`, `PUT`, `PATCH`, `DELETE`) must be JSON, and a request that carries an `Origin` header must match `ALLOWED_ORIGINS`: a comma-separated list of bare origins (scheme, host, port; no path, no `*`). The origin of `FRONTEND_URL` is always included. Production refuses any origin that is not `https`. For development, list `http://localhost:3000` and `http://127.0.0.1:3000` if you open the site on both. Requests with no `Origin` (curl, server to server) pass; browsers send one on cross-site writes, and the cookies are `SameSite=Lax` as a second layer.
 
 ### Sessions and browsers
 

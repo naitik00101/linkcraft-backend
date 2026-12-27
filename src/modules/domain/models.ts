@@ -56,6 +56,10 @@ export const MODELS = {
   notification: "Notification",
   report: "Report",
   audit: "AuditLog",
+  invite: "Invite",
+  profileVisit: "ProfileVisit",
+  emailPrefs: "EmailPrefs",
+  emailThrottle: "EmailThrottle",
 } as const
 
 // Shorthand for an ObjectId reference field; extra carries index/required/unique flags.
@@ -86,11 +90,12 @@ export interface ProfileDoc extends Stamps {
   skills: string[]
   links: string[]
   services: { title: string; price: string; time: string }[]
-  projects: { title: string; desc: string }[]
+  projects: { title: string; desc: string; image?: string }[]
   experience: { role: string; org: string; when: string }[]
   trust: TrustState
   isPublic: boolean
   isFreelancer: boolean
+  hiddenByAdmin: boolean
 }
 export const ProfileSchema = new Schema<ProfileDoc>(
   {
@@ -107,11 +112,12 @@ export const ProfileSchema = new Schema<ProfileDoc>(
     skills: { type: [String], default: [] },
     links: { type: [String], default: [] },
     services: { type: [{ _id: false, title: String, price: String, time: String }], default: [] },
-    projects: { type: [{ _id: false, title: String, desc: String }], default: [] },
+    projects: { type: [{ _id: false, title: String, desc: String, image: String }], default: [] },
     experience: { type: [{ _id: false, role: String, org: String, when: String }], default: [] },
     trust: { type: String, enum: TRUST_STATES, default: "unverified" },
     isPublic: { type: Boolean, default: true, index: true },
     isFreelancer: { type: Boolean, default: false, index: true },
+    hiddenByAdmin: { type: Boolean, default: false },
   },
   { timestamps: true }
 )
@@ -128,6 +134,7 @@ export interface OrgDoc extends Stamps {
   city: string
   category: string
   trust: TrustState
+  parentOrgId: Id | null
 }
 export const OrgSchema = new Schema<OrgDoc>(
   {
@@ -140,6 +147,7 @@ export const OrgSchema = new Schema<OrgDoc>(
     city: str(),
     category: str(),
     trust: { type: String, enum: TRUST_STATES, default: "unverified", index: true },
+    parentOrgId: ref(MODELS.org, { default: null, index: true }),
   },
   { timestamps: true }
 )
@@ -366,6 +374,8 @@ export interface NotificationDoc extends Stamps {
   text: string
   link: string
   readAt?: Date
+  emailKey?: string
+  emailedAt?: Date
 }
 export const NotificationSchema = new Schema<NotificationDoc>(
   {
@@ -373,13 +383,92 @@ export const NotificationSchema = new Schema<NotificationDoc>(
     text: str({ required: true }),
     link: str(),
     readAt: Date,
+    emailKey: String,
+    emailedAt: Date,
   },
   { timestamps: true }
+)
+NotificationSchema.index(
+  { userId: 1, emailKey: 1 },
+  { unique: true, partialFilterExpression: { emailKey: { $exists: true } } }
 )
 // Serves a user's notification feed, newest first.
 NotificationSchema.index({ userId: 1, createdAt: -1 })
 // TTL index: MongoDB deletes notifications after 90 days so the collection does not grow forever.
 NotificationSchema.index({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 90 })
+
+export interface InviteDoc extends Stamps {
+  listingId: Id
+  orgId: Id
+  senderId: Id
+  freelancerId: Id
+  profileId: Id
+  note: string
+  seenAt?: Date
+}
+export const InviteSchema = new Schema<InviteDoc>(
+  {
+    listingId: ref(MODELS.listing, { required: true }),
+    orgId: ref(MODELS.org, { required: true }),
+    senderId: ref("User", { required: true }),
+    freelancerId: ref("User", { required: true }),
+    profileId: ref(MODELS.profile, { required: true }),
+    note: str(),
+    seenAt: Date,
+  },
+  { timestamps: true }
+)
+InviteSchema.index({ listingId: 1, freelancerId: 1 }, { unique: true })
+InviteSchema.index({ freelancerId: 1, createdAt: -1 })
+InviteSchema.index({ senderId: 1, createdAt: -1 })
+
+export interface ProfileVisitDoc extends Stamps {
+  profileId: Id
+  orgId: Id
+  day: string
+}
+export const ProfileVisitSchema = new Schema<ProfileVisitDoc>(
+  {
+    profileId: ref(MODELS.profile, { required: true }),
+    orgId: ref(MODELS.org, { required: true }),
+    day: { type: String, required: true },
+  },
+  { timestamps: true }
+)
+ProfileVisitSchema.index({ profileId: 1, orgId: 1, day: 1 }, { unique: true })
+ProfileVisitSchema.index({ profileId: 1, updatedAt: -1 })
+ProfileVisitSchema.index({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 90 })
+
+export interface EmailPrefsDoc extends Stamps {
+  userId: Id
+  applications: boolean
+  messages: boolean
+  events: boolean
+  invites: boolean
+}
+export const EmailPrefsModelSchema = new Schema<EmailPrefsDoc>(
+  {
+    userId: ref("User", { required: true, unique: true }),
+    applications: { type: Boolean, default: true },
+    messages: { type: Boolean, default: true },
+    events: { type: Boolean, default: true },
+    invites: { type: Boolean, default: true },
+  },
+  { timestamps: true }
+)
+
+export interface EmailThrottleDoc {
+  userId: Id
+  key: string
+  emailedAt: Date
+}
+export const EmailThrottleSchema = new Schema<EmailThrottleDoc>({
+  userId: ref("User", { required: true }),
+  key: { type: String, required: true },
+  emailedAt: { type: Date, required: true },
+})
+EmailThrottleSchema.index({ userId: 1, key: 1 }, { unique: true })
+EmailThrottleSchema.index({ emailedAt: 1 }, { expireAfterSeconds: 86_400 })
 
 export interface ReportDoc extends Stamps {
   reporterId: Id

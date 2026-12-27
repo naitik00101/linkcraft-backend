@@ -10,13 +10,17 @@ import { MongooseModule } from "@nestjs/mongoose"
 import {
   ApplicationSchema,
   AuditSchema,
+  EmailPrefsModelSchema,
+  EmailThrottleSchema,
   EventSchema,
+  InviteSchema,
   ListingSchema,
   MessageSchema,
   MODELS,
   NotificationSchema,
   OrgSchema,
   ProfileSchema,
+  ProfileVisitSchema,
   RegistrationSchema,
   ReportSchema,
   SaveSchema,
@@ -42,6 +46,10 @@ const models = MongooseModule.forFeature([
   { name: MODELS.notification, schema: NotificationSchema },
   { name: MODELS.report, schema: ReportSchema },
   { name: MODELS.audit, schema: AuditSchema },
+  { name: MODELS.invite, schema: InviteSchema },
+  { name: MODELS.profileVisit, schema: ProfileVisitSchema },
+  { name: MODELS.emailPrefs, schema: EmailPrefsModelSchema },
+  { name: MODELS.emailThrottle, schema: EmailThrottleSchema },
 ])
 
 @Global()

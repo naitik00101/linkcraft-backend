@@ -32,7 +32,7 @@ export const SignUpSchema = z.object({
   name: nameSchema,
   email: emailSchema,
   password: passwordSchema,
-  roles: z.array(SignupRoleSchema).min(1, "Pick at least one role."),
+  roles: z.array(SignupRoleSchema).length(1, "Pick one role."),
 })
 
 // Sign-in does not reuse passwordSchema: old passwords must still be accepted and rules must not leak.

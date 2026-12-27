@@ -8,10 +8,20 @@ import { InjectModel } from "@nestjs/mongoose"
 
 import { Model } from "mongoose"
 
-import type { UserRole } from "@linkcraft/contracts"
+import type { AuthUser, LoginRole, UserRole } from "@linkcraft/contracts"
 
 import { User, UserDocument } from "./schemas/user.schema"
 
+export function accountState(user: User): Pick<AuthUser, "name" | "roles" | "lastRole" | "loginRole" | "hiddenRoles"> {
+  const roles: UserRole[] = user.roles?.length ? user.roles : ["member"]
+  return {
+    name: user.name?.trim() || user.email?.split("@")[0] || "Member",
+    roles,
+    lastRole: user.lastRole && roles.includes(user.lastRole) ? user.lastRole : null,
+    loginRole: user.loginRole ?? "last",
+    hiddenRoles: (user.hiddenRoles ?? []).filter((role) => roles.includes(role)),
+  }
+}
 
 interface CreateUserInput {
   email: string
@@ -224,11 +234,28 @@ export class UsersRepository {
 
   /** $addToSet makes adding a role idempotent. */
   addRole(id: string, role: UserRole) {
-    return this.model.updateOne({ _id: id }, { $addToSet: { roles: role } }).exec()
+    return this.model.updateOne({ _id: id }, { $addToSet: { roles: role }, $pull: { hiddenRoles: role } }).exec()
+  }
+
+  setLastRole(id: string, role: UserRole) {
+    return this.model.updateOne({ _id: id, roles: role }, { $set: { lastRole: role } }).exec()
+  }
+
+  setRolePrefs(
+    id: string,
+    readAt: Date,
+    prefs: { loginRole: LoginRole; hiddenRoles: UserRole[] }
+  ): Promise<UserDocument | null> {
+    return this.model.findOneAndUpdate({ _id: id, updatedAt: readAt }, { $set: prefs }, { new: true }).exec()
   }
 
   findManyByIds(ids: string[]): Promise<UserDocument[]> {
     return this.model.find({ _id: { $in: ids } }).exec()
+  }
+
+  findManyByEmails(emails: string[]): Promise<UserDocument[]> {
+    if (!emails.length) return Promise.resolve([])
+    return this.model.find({ email: { $in: emails } }).exec()
   }
 
   /** Paged user list for the admin console. */

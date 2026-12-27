@@ -41,9 +41,10 @@ import {
   ListingDoc,
   MODELS,
   OrgDoc,
+  ProfileDoc,
 } from "../domain/models"
 
-import { applicationView } from "../domain/views"
+import { applicationView, loadPublicSlugs } from "../domain/views"
 
 import { UsersRepository } from "../users/users.repository"
 
@@ -76,6 +77,7 @@ export class ApplicationsService {
     @InjectModel(MODELS.listing) private readonly listings: Model<ListingDoc>,
     @InjectModel(MODELS.event) private readonly events: Model<EventDoc>,
     @InjectModel(MODELS.org) private readonly orgs: Model<OrgDoc>,
+    @InjectModel(MODELS.profile) private readonly profiles: Model<ProfileDoc>,
     private readonly users: UsersRepository,
     private readonly notifications: NotificationsService
   ) {}
@@ -143,10 +145,11 @@ export class ApplicationsService {
           path,
           undefined,
           notePreview
-        )
+        ),
+      { topic: "applications" }
     )
     // Map the database row to the public view so internal fields (like ownerId) never reach the browser.
-    return applicationView(doc)
+    return (await this.views([doc]))[0]
   }
 
   /**
@@ -211,7 +214,7 @@ export class ApplicationsService {
     })
     // Tell the organizer someone applied for the role (bell only). notify() never throws.
     // console.debug("[applications] notify organizer about staff application", String(event.ownerId), role.role)
-    const path = "/dashboard/organizer/applications"
+    const path = "/dashboard/organizer/staff"
     const notePreview = this.previewNote(dto.note)
     await this.notifications.notify(
       String(event.ownerId),
@@ -227,10 +230,11 @@ export class ApplicationsService {
           path,
           role.role,
           notePreview
-        )
+        ),
+      { topic: "applications" }
     )
     // Only the public view leaves the server; ownerId and other internal fields stay hidden.
-    return applicationView(doc)
+    return (await this.views([doc]))[0]
   }
 
   /**
@@ -326,7 +330,7 @@ export class ApplicationsService {
       this.model.countDocuments(filter),
     ])
     // Map each row to the public view, then wrap it in the standard paging envelope.
-    return paged(rows.map(applicationView), query.page, total)
+    return paged(await this.views(rows), query.page, total)
   }
 
   /**
@@ -401,8 +405,11 @@ export class ApplicationsService {
 
     // Pick the human wording for the alert: "hired" depends on kind (hired/accepted/confirmed), the rest come from LABELS.
     const label = dto.status === "hired" ? FINAL_LABEL[application.kind] : LABELS[dto.status]
-    const path =
-      application.kind === "proposal" ? "/dashboard/freelancer/proposals" : "/dashboard/member/applications"
+    const path = {
+      application: "/dashboard/member/applications",
+      proposal: "/dashboard/freelancer/proposals",
+      staff: "/dashboard/member/crew",
+    }[application.kind]
     const title = application.roleName ? `${application.roleName} · ${application.title}` : application.title
     // Tell the applicant. The last argument `true` also sends an email, because a decision on your
     // application matters enough to reach you outside the app. Staff applications name the role; others use the title.
@@ -421,10 +428,11 @@ export class ApplicationsService {
           application.orgName,
           label,
           path
-        )
+        ),
+      { topic: "applications" }
     )
     // Send back the fresh row from the conditional write, mapped to the public view.
-    return applicationView(updated)
+    return (await this.views([updated]))[0]
   }
 
   /**
@@ -484,7 +492,7 @@ export class ApplicationsService {
       // Staff withdrawals go to the organizer event inbox; listing applications and proposals go to the company inbox.
       application.kind === "staff" ? "/dashboard/organizer/applications" : "/dashboard/company/applications"
     )
-    return applicationView(updated)
+    return (await this.views([updated]))[0]
   }
 
   /**
@@ -494,6 +502,11 @@ export class ApplicationsService {
    * Throws: 404 if the id is malformed or no application has it.
    * Permission checks are left to the caller, because the owner rule and the applicant rule are different.
    */
+  private async views(rows: Lean<ApplicationDoc>[]): Promise<ApplicationView[]> {
+    const slugs = await loadPublicSlugs(this.profiles, rows.map((a) => a.applicantId))
+    return rows.map((a) => applicationView(a, slugs))
+  }
+
   private previewNote(note?: string): string | undefined {
     if (!note) return undefined
     const normalized = note.trim().replace(/\s+/g, " ")

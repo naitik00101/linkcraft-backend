@@ -9,8 +9,10 @@ import { CurrentUser } from "../../common/decorators/current-user.decorator"
 
 import { Public } from "../../common/decorators/public.decorator"
 
+import { Roles } from "../../common/decorators/roles.decorator"
+
 import type { AuthenticatedUser } from "../../common/interfaces/authenticated-user.interface"
-import { OrgKindQueryDto, UpdateOrgBody, UpsertOrgBody } from "../domain/dto"
+import { CompanyEventsOrgBody, OrgKindQueryDto, UpdateOrgBody, UpsertOrgBody } from "../domain/dto"
 
 import { OrgsService } from "./orgs.service"
 
@@ -35,6 +37,13 @@ export class OrgsController {
   @Patch("orgs/me")
   update(@CurrentUser("id") userId: string, @Body() body: UpdateOrgBody) {
     return this.orgs.update(userId, body)
+  }
+
+  @Roles("company")
+  @Post("orgs/me/company-events")
+  @HttpCode(200)
+  companyEvents(@CurrentUser("id") userId: string, @Body() body: CompanyEventsOrgBody) {
+    return this.orgs.createCompanyEvents(userId, body)
   }
 
   /** Submit the organization for admin verification review. */

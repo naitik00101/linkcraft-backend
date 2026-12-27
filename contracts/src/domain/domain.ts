@@ -5,6 +5,8 @@
 
 import { z } from "zod"
 
+import { LoginRoleSchema, SignupRoleSchema, UserRoleSchema, type UserRole } from "../auth/roles"
+
 // Enums live as `as const` arrays so one list drives the zod schema, the TS type and the Mongoose enum.
 // What kind of opportunity a listing is.
 export const LISTING_TYPES = ["job", "project", "collaboration"] as const
@@ -84,7 +86,14 @@ export const WITHDRAWABLE_STATUSES:ApplicationStatus[] = [
 const text = (max: number) => z.string().trim().max(max)
 const requiredText = (max: number, message = "This field is required.") =>
   z.string().trim().min(1, message).max(max)
-const urlSchema = z.string().trim().url("Enter a valid link.").max(300)
+const urlSchema = z
+  .string()
+  .trim()
+  .url("Enter a valid link.")
+  .max(300)
+  .refine((v) => /^https?:\/\//i.test(v), "Use an http:// or https:// link.")
+const httpsUrl = urlSchema.refine((v) => v.startsWith("https://"), "Use an https:// link.")
+const objectId = z.string().regex(/^[a-f\d]{24}$/i, "Invalid id.")
 const pageSchema = z.coerce.number().int().min(1).max(10_000).default(1)
 // Query strings send multi-value filters as "a,b,c"; this turns that into a validated array (max 12 values) and passes real arrays through.
 const csv = <T extends z.ZodType>(item: T) =>
@@ -101,6 +110,7 @@ export const ServiceSchema = z.object({
 export const PortfolioItemSchema = z.object({
   title: requiredText(100),
   desc: text(500).default(""),
+  image: z.union([httpsUrl, z.literal("")]).default(""),
 })
 export const ExperienceItemSchema = z.object({
   role: requiredText(100),
@@ -129,6 +139,11 @@ export const UpdateProfileSchema =z.object({
 export const AddRoleSchema =z.object({
   role: z.enum(["member", "freelancer", "company", "organizer"]),
 })
+export const RolePrefsSchema = z.object({
+  loginRole: LoginRoleSchema.optional(),
+  hiddenRoles: z.array(SignupRoleSchema).max(4).optional(),
+})
+export const ActiveRoleSchema = z.object({ role: UserRoleSchema })
 
 export const FreelancerQuerySchema = z.object({
   q: text(100).optional(),
@@ -157,6 +172,11 @@ export const UpsertOrgSchema = z.object({
 /** No defaults here: a PATCH must only touch the fields the client sent. */
 export const UpdateOrgSchema = z.object({ kind: OrgKindSchema, ...orgFields }).partial().extend({ kind: OrgKindSchema })
 export const OrgKindQuerySchema = z.object({ kind: OrgKindSchema })
+export const CompanyEventsOrgSchema = z.object({
+  name: requiredText(120, "Enter a name."),
+  city: text(80).default(""),
+  about: text(2000).default(""),
+})
 
 // Same split as orgs: shared fields here, defaults only on create so PATCH does not overwrite untouched fields.
 const listingFields = {
@@ -189,6 +209,17 @@ export const ListingQuerySchema =z.object({
   city: text(80).optional(),
   orgId: z.string().length(24).optional(),
   page: pageSchema,
+})
+
+export const EMAIL_TOPICS = ["applications", "messages", "events", "invites"] as const
+export const EmailPrefsSchema = z
+  .object({ applications: z.boolean(), messages: z.boolean(), events: z.boolean(), invites: z.boolean() })
+  .partial()
+
+export const InviteBodySchema = z.object({
+  listingId: objectId,
+  freelancerSlug: requiredText(120, "Pick a freelancer."),
+  note: text(500).default(""),
 })
 
 export const ApplyBodySchema = z.object({
@@ -261,6 +292,7 @@ export const SaveBodySchema = z.object({
 export const MessageBodySchema = z.object({ text: requiredText(2000, "Write a message.") })
 // `after` lets the chat poll only for messages newer than the last one it already has.
 export const MessagesQuerySchema =z.object({ after: z.coerce.date().optional() })
+export const NotificationsQuerySchema = z.object({ before: z.coerce.date().optional() })
 export const ReportBodySchema = z.object({
   targetType: ReportTargetSchema,
   targetId: z.string().length(24),
@@ -280,6 +312,12 @@ export const AdminPageQuerySchema = z.object({
 // Input types inferred from the schemas so services never hand-write a payload shape.
 export type UpdateProfileDto =z.infer<typeof UpdateProfileSchema>
 export type AddRoleDto = z.infer<typeof AddRoleSchema>
+export type RolePrefsDto = z.infer<typeof RolePrefsSchema>
+export type ActiveRoleDto = z.infer<typeof ActiveRoleSchema>
+export type CompanyEventsOrgDto = z.infer<typeof CompanyEventsOrgSchema>
+export type InviteBodyDto = z.infer<typeof InviteBodySchema>
+export type EmailPrefsDto = z.infer<typeof EmailPrefsSchema>
+export type EmailTopic = (typeof EMAIL_TOPICS)[number]
 export type FreelancerQuery = z.infer<typeof FreelancerQuerySchema>
 export type UpsertOrgDto = z.infer<typeof UpsertOrgSchema>
 export type UpdateOrgDto = z.infer<typeof UpdateOrgSchema>
@@ -321,7 +359,7 @@ export interface ProfileView {
   skills: string[]
   links: string[]
   services: { title: string; price: string; time: string }[]
-  projects: { title: string; desc: string }[]
+  projects: { title: string; desc: string; image: string }[]
   experience: { role: string; org: string; when: string }[]
   trust: TrustState
   isPublic: boolean
@@ -340,6 +378,7 @@ export interface OrgView {
   city: string
   category: string
   trust: TrustState
+  parent: { id: string; slug: string; name: string } | null
 }
 
 export interface ListingView {
@@ -383,7 +422,7 @@ export interface EventView {
   status: EventStatus
   staffRoles: StaffRoleView[]
   schedule: { time: string; what: string }[]
-  org: { id: string; slug: string; name: string; trust: TrustState }
+  org: { id: string; slug: string; name: string; trust: TrustState; parent: { slug: string; name: string } | null }
 }
 
 export interface ApplicationView {
@@ -395,7 +434,7 @@ export interface ApplicationView {
   createdAt: string
   updatedAt: string
   history: { status: ApplicationStatus; at: string }[]
-  applicant: { id: string; name: string }
+  applicant: { id: string; name: string; slug: string | null }
   target: { type: "listing" | "event"; id: string; title: string; roleId?: string; roleName?: string }
   orgName: string
 }
@@ -410,6 +449,7 @@ export interface RegistrationView {
   email: string
   status: RegistrationStatus
   createdAt: string
+  waitlistPosition: number | null
 }
 
 export interface MessageView {
@@ -437,6 +477,7 @@ export interface NotificationView {
 export interface NotificationsResponse {
   items: NotificationView[]
   unread: number
+  hasMore: boolean
 }
 
 export interface SaveView {
@@ -483,4 +524,35 @@ export interface KeysResponse {
 
 export interface OverviewResponse {
   counts: Record<string, number>
+}
+
+export interface RoleSummaryView {
+  role: UserRole
+  label: string
+  subtitle: string
+  count: number
+  hidden: boolean
+  mergedInto: UserRole | null
+}
+export interface RolesResponse {
+  roles: RoleSummaryView[]
+  lastRole: UserRole | null
+  loginRole: z.infer<typeof LoginRoleSchema>
+}
+
+export interface InviteView {
+  id: string
+  note: string
+  createdAt: string
+  seen: boolean
+  listing: { id: string; title: string; type: ListingType; status: ListingStatus }
+  org: { id: string; slug: string; name: string; trust: TrustState }
+  freelancer: { slug: string; name: string; headline: string }
+}
+
+export type EmailPrefsView = Record<EmailTopic, boolean>
+
+export interface ProfileViewsResponse {
+  total: number
+  items: { org: { slug: string; name: string; trust: TrustState }; lastViewedAt: string }[]
 }

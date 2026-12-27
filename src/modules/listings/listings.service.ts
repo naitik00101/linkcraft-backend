@@ -15,7 +15,7 @@ import { ApplicationDoc, Lean, ListingDoc, MODELS, OrgDoc } from "../domain/mode
 
 import { listingView, loadOrgs } from "../domain/views"
 
-import { mustBeAllowed, mustBeFree } from "../../common/errors/rules"
+import { mustBeAllowed, mustBeFree, mustExist } from "../../common/errors/rules"
 import type { CloseListingDto, ListingBodyDto, ListingQuery, ListingView, Paged, UpdateListingDto } from "@linkcraft/contracts"
 
 
@@ -46,18 +46,20 @@ export class ListingsService {
   async update(userId: string, id: string, dto: UpdateListingDto): Promise<ListingView> {
     await this.owned(userId, id)
     const updated = await this.model
-      .findByIdAndUpdate(id, { $set: dto }, { new: true })
+      .findOneAndUpdate({ _id: id, status: { $ne: "removed" } }, { $set: dto }, { new: true })
       .lean<Lean<ListingDoc>>()
-    return this.withOrg(updated!)
+    mustExist(updated, "Listing not found")
+    return this.withOrg(updated)
   }
 
   async close(userId: string, id: string, dto: CloseListingDto): Promise<ListingView> {
     const listing = await this.owned(userId, id)
     mustBeFree(listing.status !== "closed", "Already closed")
     const updated = await this.model
-      .findByIdAndUpdate(id, { $set: { status: "closed", closeReason: dto.reason } }, { new: true })
+      .findOneAndUpdate({ _id: id, status: "open" }, { $set: { status: "closed", closeReason: dto.reason } }, { new: true })
       .lean<Lean<ListingDoc>>()
-    return this.withOrg(updated!)
+    mustBeFree(updated, "Already closed")
+    return this.withOrg(updated)
   }
 
   async list(query: ListingQuery): Promise<Paged<ListingView>> {

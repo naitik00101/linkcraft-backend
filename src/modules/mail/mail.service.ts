@@ -21,6 +21,7 @@ import {
   orgVerificationEmail,
   passwordChangedEmail,
   passwordResetEmail,
+  projectInviteEmail,
   type RenderedEmail,
   verificationOtpEmail,
   welcomeEmail,
@@ -59,11 +60,7 @@ export class MailService {
 
   sendVerificationEmail(email: string, name: string, otp: string): Promise<void> {
     const link = this.url(`/verify-email?email=${encodeURIComponent(email)}`)
-    return this.send(
-      email,
-      verificationOtpEmail({ name, otp, link }),
-      `OTP=${otp} (${link})`
-    )
+    return this.send(email, verificationOtpEmail({ name, otp, link }), link)
   }
 
   sendWelcomeEmail(email: string, name: string, roles: string[]): Promise<void> {
@@ -82,7 +79,7 @@ export class MailService {
 
   sendPasswordResetEmail(email: string, token: string): Promise<void> {
     const link = this.url(`/reset-password?token=${encodeURIComponent(token)}`)
-    return this.send(email, passwordResetEmail({ link }), link)
+    return this.send(email, passwordResetEmail({ link }))
   }
 
   sendPasswordChangedEmail(email: string, name: string): Promise<void> {
@@ -180,6 +177,22 @@ export class MailService {
     return this.send(
       email,
       newMessageEmail({ recipientName, senderName, subjectTitle, preview, link }),
+      link
+    )
+  }
+
+  sendProjectInviteEmail(
+    email: string,
+    recipientName: string,
+    orgName: string,
+    listingTitle: string,
+    note: string,
+    path: string
+  ): Promise<void> {
+    const link = this.url(path)
+    return this.send(
+      email,
+      projectInviteEmail({ recipientName, orgName, listingTitle, note, link }),
       link
     )
   }

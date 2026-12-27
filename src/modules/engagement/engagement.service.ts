@@ -68,6 +68,7 @@ export class EngagementService {
   }
 
   async unsave(userId: string, dto: SaveBodyDto): Promise<{ saved: false }> {
+    mustBeObjectId(dto.targetId, "Item not found")
     await this.saves.deleteOne({ userId, targetType: dto.targetType, targetId: dto.targetId })
     return { saved: false }
   }
@@ -76,9 +77,9 @@ export class EngagementService {
     const rows = await this.saves.find({ userId }).sort({ createdAt: -1 }).limit(100).lean<Lean<SaveDoc>[]>()
     const idsOf = (type: string) => rows.filter((r) => r.targetType === type).map((r) => r.targetId)
     const [listings, events, profiles] = await Promise.all([
-      this.listings.find({ _id: { $in: idsOf("listing") } }).lean<Lean<ListingDoc>[]>(),
-      this.events.find({ _id: { $in: idsOf("event") } }).lean<Lean<EventDoc>[]>(),
-      this.profiles.find({ _id: { $in: idsOf("freelancer") } }).lean<Lean<ProfileDoc>[]>(),
+      this.listings.find({ _id: { $in: idsOf("listing") }, status: { $ne: "removed" } }).lean<Lean<ListingDoc>[]>(),
+      this.events.find({ _id: { $in: idsOf("event") }, status: "published" }).lean<Lean<EventDoc>[]>(),
+      this.profiles.find({ _id: { $in: idsOf("freelancer") }, isPublic: true }).lean<Lean<ProfileDoc>[]>(),
     ])
     const views = new Map<string, Omit<SaveView, "id" | "targetType" | "targetId">>()
     listings.forEach((l) =>
@@ -141,7 +142,8 @@ export class EngagementService {
     const peerId = senderIsApplicant ? application.ownerId : application.applicantId
     // The owner of a staff application is an organizer, the owner of any other application is a company.
     const ownerWorkspace = application.kind === "staff" ? "organizer" : "company"
-    const peerWorkspace = senderIsApplicant ? ownerWorkspace : "member"
+    const applicantWorkspace = application.kind === "proposal" ? "freelancer" : "member"
+    const peerWorkspace = senderIsApplicant ? ownerWorkspace : applicantWorkspace
     const path = `/dashboard/${peerWorkspace}/messages`
     const subjectTitle = application.roleName ? `${application.roleName} · ${application.title}` : application.title
     const preview = this.previewText(text)
@@ -158,7 +160,8 @@ export class EngagementService {
           subjectTitle,
           preview,
           path
-        )
+        ),
+      { topic: "messages", throttleKey: `msg:${applicationId}` }
     )
     return this.view(message.toObject() as Lean<MessageDoc>, userId)
   }

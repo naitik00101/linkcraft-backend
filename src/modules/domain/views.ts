@@ -33,21 +33,35 @@ export async function loadOrgs(model: Model<OrgDoc>, ids: unknown[]): Promise<Or
   return new Map(orgs.map((o) => [String(o._id), o]))
 }
 
-const orgRef = (o: Lean<OrgDoc>) => ({
+export async function loadParents(model: Model<OrgDoc>, orgs: Iterable<Lean<OrgDoc>>): Promise<OrgMap> {
+  const ids = [...orgs].flatMap((o) => (o.parentOrgId ? [o.parentOrgId] : []))
+  return ids.length ? loadOrgs(model, ids) : new Map()
+}
+
+export const orgRef = (o: Lean<OrgDoc>) => ({
   id: String(o._id),
   slug: o.slug,
   name: o.name,
   trust: o.trust,
 })
 
-export const orgView = (o: Lean<OrgDoc>): OrgView => ({
-  ...orgRef(o),
-  kind: o.kind,
-  about: o.about,
-  website: o.website,
-  city: o.city,
-  category: o.category,
-})
+const parentRef = (o: Lean<OrgDoc>, parents: OrgMap) => {
+  const parent = parents.get(String(o.parentOrgId))
+  return parent ? { slug: parent.slug, name: parent.name } : null
+}
+
+export const orgView = (o: Lean<OrgDoc>, parents: OrgMap): OrgView => {
+  const parent = parentRef(o, parents)
+  return {
+    ...orgRef(o),
+    kind: o.kind,
+    about: o.about,
+    website: o.website,
+    city: o.city,
+    category: o.category,
+    parent: parent && { id: String(o.parentOrgId), ...parent },
+  }
+}
 
 export const listingView = (
   l: Lean<ListingDoc>,
@@ -71,7 +85,7 @@ export const listingView = (
   ...(applicantCount === undefined ? {} : { applicantCount }),
 })
 
-export const eventView = (e: Lean<EventDoc>, org: Lean<OrgDoc>): EventView => ({
+export const eventView = (e: Lean<EventDoc>, org: Lean<OrgDoc>, parents: OrgMap): EventView => ({
   id: String(e._id),
   slug: e.slug,
   title: e.title,
@@ -93,7 +107,7 @@ export const eventView = (e: Lean<EventDoc>, org: Lean<OrgDoc>): EventView => ({
     deadline: iso(r.deadline),
   })),
   schedule: e.schedule.map((s) => ({ time: s.time, what: s.what })),
-  org: orgRef(org),
+  org: { ...orgRef(org), parent: parentRef(org, parents) },
 })
 
 export const profileView = (p: Lean<ProfileDoc>): ProfileView => ({
@@ -110,7 +124,7 @@ export const profileView = (p: Lean<ProfileDoc>): ProfileView => ({
   skills: p.skills,
   links: p.links,
   services: p.services.map(({ title, price, time }) => ({ title, price, time })),
-  projects: p.projects.map(({ title, desc }) => ({ title, desc })),
+  projects: p.projects.map(({ title, desc, image }) => ({ title, desc, image: image ?? "" })),
   experience: p.experience.map(({ role, org, when }) => ({ role, org, when })),
   trust: p.trust,
   isPublic: p.isPublic,
@@ -137,7 +151,18 @@ export const myProfileView = (p: Lean<ProfileDoc>): MyProfileView => ({
   completeness: completeness(p),
 })
 
-export const applicationView = (a: Lean<ApplicationDoc>): ApplicationView => ({
+/** Public freelancer slugs of the given users in one query; users without a public freelancer profile are left out. */
+export async function loadPublicSlugs(model: Model<ProfileDoc>, userIds: unknown[]): Promise<Map<string, string>> {
+  const unique = [...new Set(userIds.map(String))]
+  if (!unique.length) return new Map()
+  const rows = await model
+    .find({ userId: { $in: unique }, isPublic: true, isFreelancer: true })
+    .select("userId slug")
+    .lean<Pick<Lean<ProfileDoc>, "userId" | "slug">[]>()
+  return new Map(rows.map((p) => [String(p.userId), p.slug]))
+}
+
+export const applicationView = (a: Lean<ApplicationDoc>, slugs: Map<string, string>): ApplicationView => ({
   id: String(a._id),
   kind: a.kind,
   status: a.status,
@@ -146,7 +171,7 @@ export const applicationView = (a: Lean<ApplicationDoc>): ApplicationView => ({
   createdAt: a.createdAt.toISOString(),
   updatedAt: a.updatedAt.toISOString(),
   history: a.history.map((h) => ({ status: h.status, at: h.at.toISOString() })),
-  applicant: { id: String(a.applicantId), name: a.applicantName },
+  applicant: { id: String(a.applicantId), name: a.applicantName, slug: slugs.get(String(a.applicantId)) ?? null },
   target: a.listingId
     ? { type: "listing", id: String(a.listingId), title: a.title }
     : {

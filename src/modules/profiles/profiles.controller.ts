@@ -9,7 +9,9 @@ import { CurrentUser } from "../../common/decorators/current-user.decorator"
 
 import { Public } from "../../common/decorators/public.decorator"
 
-import { AddRoleBody, FreelancerQueryDto, UpdateProfileBody } from "../domain/dto"
+import { Roles } from "../../common/decorators/roles.decorator"
+
+import { ActiveRoleBody, AddRoleBody, FreelancerQueryDto, RolePrefsBody, UpdateProfileBody } from "../domain/dto"
 
 import { ProfilesService } from "./profiles.service"
 
@@ -35,6 +37,34 @@ export class ProfilesController {
   @HttpCode(200)
   addRole(@CurrentUser("id") userId: string, @Body() body: AddRoleBody) {
     return this.profiles.addRole(userId, body.role)
+  }
+
+  @Get("me/roles")
+  roles(@CurrentUser("id") userId: string) {
+    return this.profiles.roles(userId)
+  }
+
+  @Patch("me/roles")
+  updateRolePrefs(@CurrentUser("id") userId: string, @Body() body: RolePrefsBody) {
+    return this.profiles.updateRolePrefs(userId, body)
+  }
+
+  @Post("me/roles/active")
+  @HttpCode(200)
+  setActiveRole(@CurrentUser("id") userId: string, @Body() body: ActiveRoleBody) {
+    return this.profiles.setActiveRole(userId, body.role)
+  }
+
+  @Get("me/profile-views")
+  profileViews(@CurrentUser("id") userId: string) {
+    return this.profiles.profileViews(userId)
+  }
+
+  @Roles("company")
+  @Post("freelancers/:slug/views")
+  @HttpCode(200)
+  recordView(@CurrentUser("id") userId: string, @Param("slug") slug: string) {
+    return this.profiles.recordView(userId, slug)
   }
 
   /** Public directory of freelancers with query filters. */
