@@ -18,7 +18,7 @@ import type {
   UserRole,
 } from "@linkcraft/contracts"
 
-import { makeSlug } from "../../common/utils/query.util"
+import { makeSlug, notExpired } from "../../common/utils/query.util"
 import {
   EventDoc,
   Lean,
@@ -81,7 +81,7 @@ export class OrgsService {
   async companyPage(slug: string): Promise<{ org: OrgView; listings: ListingView[] }> {
     const org = await this.findPublic(slug, "company")
     const rows = await this.listings
-      .find({ orgId: org._id, status: "open" })
+      .find({ orgId: org._id, status: "open", deadline: notExpired() })
       .sort({ createdAt: -1 })
       .limit(50)
       .lean<Lean<ListingDoc>[]>()

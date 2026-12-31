@@ -26,6 +26,9 @@ export function searchRegex(q: string): RegExp {
   return new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
 }
 
+/** Mongo condition for "no deadline, or a deadline that has not passed" (also matches missing and null). */
+export const notExpired = () => ({ $not: { $lt: new Date() } })
+
 /** Converts a 1-based page number to the skip/limit pair Mongo needs. */
 export function pageWindow(page: number) {
   return { skip: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE }

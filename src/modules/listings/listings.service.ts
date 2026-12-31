@@ -9,7 +9,7 @@ import { InjectModel } from "@nestjs/mongoose"
 import { Model, Types } from "mongoose"
 
 
-import { mustBeObjectId, pageWindow, paged, searchRegex } from "../../common/utils/query.util"
+import { mustBeObjectId, notExpired, pageWindow, paged, searchRegex } from "../../common/utils/query.util"
 
 import { ApplicationDoc, Lean, ListingDoc, MODELS, OrgDoc } from "../domain/models"
 
@@ -61,7 +61,8 @@ export class ListingsService {
   }
 
   async list(query: ListingQuery): Promise<Paged<ListingView>> {
-    const filter: Record<string, unknown> = { status: "open" }
+    // Past the deadline nobody can apply, so the listing leaves the public list (its own page still opens).
+    const filter: Record<string, unknown> = { status: "open", deadline: notExpired() }
     if (query.type) filter.type = { $in: query.type }
     if (query.mode) filter.mode = { $in: query.mode }
     if (query.level) filter.level = { $in: [...query.level, "any"] }

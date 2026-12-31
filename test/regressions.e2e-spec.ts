@@ -140,4 +140,23 @@ describe("Regressions (e2e)", () => {
       .expect(200)
     expect(await latestLink()).toBe("/dashboard/freelancer/applications")
   })
+
+  it("listings: past the deadline they leave the public lists", async () => {
+    const company = await t.owner("Deadline Owner", "company")
+    const post = async (title: string, deadline?: string) =>
+      (await company.agent.post("/api/listings").send(listingBody({ title, deadline })).expect(201)).body.data
+    const expired = await post("Expired quokka", inDays(-1))
+    const live = await post("Live quokka", inDays(1))
+    const openEnded = await post("Open quokka")
+    const titles = (rows: { title: string }[]) => rows.map((l) => l.title).sort()
+
+    const found = await request(t.server).get("/api/listings?q=quokka").expect(200)
+    expect(titles(found.body.data.items)).toEqual(["Live quokka", "Open quokka"])
+    const page = await request(t.server).get(`/api/companies/${live.org.slug}`).expect(200)
+    expect(titles(page.body.data.listings)).toEqual(["Live quokka", "Open quokka"])
+    // The owner still sees it, and old links still open.
+    expect((await company.agent.get("/api/me/listings").expect(200)).body.data).toHaveLength(3)
+    await request(t.server).get(`/api/listings/${expired.id}`).expect(200)
+    expect(openEnded.deadline).toBeNull()
+  })
 })
