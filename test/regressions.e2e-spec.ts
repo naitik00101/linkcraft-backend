@@ -198,4 +198,18 @@ describe("Regressions (e2e)", () => {
     await member.agent.post(`/api/events/${id}/registrations/cancel`).expect(200)
     expect(await registrations()).toBe(0)
   })
+
+  it("sign-in: an expired lock gives back all five attempts", async () => {
+    const member = await t.account("Lock Member", ["member"])
+    const signIn = (password: string) =>
+      request(t.server).post("/api/auth/sign-in").send({ email: member.email, password })
+    for (let i = 0; i < 5; i += 1) await signIn("Wrong!Pass1").expect(401)
+    await signIn("Str0ng!Pass").expect(429)
+
+    await t.db
+      .collection("users")
+      .updateOne({ email: member.email }, { $set: { loginLockedUntil: new Date(Date.now() - 1000) } })
+    await signIn("Wrong!Pass1").expect(401)
+    await signIn("Str0ng!Pass").expect(200)
+  })
 })
