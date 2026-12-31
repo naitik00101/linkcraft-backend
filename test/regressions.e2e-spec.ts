@@ -170,4 +170,15 @@ describe("Regressions (e2e)", () => {
     expect(cleared.body.data.deadline).toBeNull()
     await request(t.server).get(`/api/listings?orgId=${"z".repeat(24)}`).expect(400)
   })
+
+  it("events: staff roles of a published event are refused, not silently ignored", async () => {
+    const organizer = await t.owner("Roles Organizer", "organizer")
+    const event = await organizer.agent.post("/api/events").send(eventBody()).expect(201)
+    const id = event.body.data.id
+    const staffRoles = [{ role: "Host", slots: 2 }]
+    const draft = await organizer.agent.patch(`/api/events/${id}`).send({ staffRoles }).expect(200)
+    expect(draft.body.data.staffRoles).toHaveLength(1)
+    await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
+    await organizer.agent.patch(`/api/events/${id}`).send({ staffRoles: [] }).expect(409)
+  })
 })

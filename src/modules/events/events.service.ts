@@ -60,14 +60,27 @@ export class EventsService {
     const event = await this.owned(userId, id)
     // A cancelled event is closed for good; editing it would only confuse people who already got the cancel notice.
     mustBeFree(event.status !== "cancelled", "This event was cancelled")
-    // Shrinking capacity below already confirmed seats would silently overbook the event.
-    if (dto.capacity !== undefined) {
-      mustBeValid(dto.capacity >= event.registeredCount, "Capacity cannot be lower than already registered attendees")
-    }
     const { staffRoles, ...rest } = dto
     const set: Record<string, unknown> = { ...rest }
-    if (staffRoles && event.status === "draft") set.staffRoles = this.toRoles(staffRoles)
-    let updated = await this.model.findByIdAndUpdate(id, { $set: set }, { new: true }).lean<Lean<EventDoc>>()
+    if (staffRoles) {
+      // People may already have applied to or filled the published roles, so replacing the list would orphan them.
+      mustBeFree(event.status === "draft", "Staff roles cannot be changed after publishing")
+      set.staffRoles = this.toRoles(staffRoles)
+    }
+    // Shrinking capacity below already confirmed seats would silently overbook the event. The check is part of
+    // the write, so a seat taken between our read and this update cannot slip through.
+    const seatsFit = dto.capacity === undefined ? {} : { registeredCount: { $lte: dto.capacity } }
+    let updated = await this.model
+      .findOneAndUpdate({ _id: id, status: event.status, ...seatsFit }, { $set: set }, { new: true })
+      .lean<Lean<EventDoc>>()
+    if (!updated) {
+      const current = await this.owned(userId, id)
+      mustBeValid(
+        dto.capacity === undefined || dto.capacity >= current.registeredCount,
+        "Capacity cannot be lower than already registered attendees"
+      )
+      throw new ConflictException("The event changed, refresh and try again")
+    }
 
     // When a published event gains seats, fill those new seats from the oldest waitlist entries first.
     if (dto.capacity !== undefined && dto.capacity > event.capacity && event.status === "published") {
@@ -78,10 +91,10 @@ export class EventsService {
         promoted++
       }
       if (promoted > 0) {
-        updated = await this.model.findById(id).lean<Lean<EventDoc>>()
+        updated = (await this.model.findById(id).lean<Lean<EventDoc>>()) ?? updated
       }
     }
-    return this.withOrg(updated!)
+    return this.withOrg(updated)
   }
 
   async publish(userId: string, id: string): Promise<EventView> {
