@@ -8,7 +8,7 @@ import { InjectModel } from "@nestjs/mongoose"
 import { Model } from "mongoose"
 
 
-import { mustBeObjectId, isDuplicateKeyError, makeSlug, pageWindow, paged, searchRegex } from "../../common/utils/query.util"
+import { locationFilter, mustBeObjectId, isDuplicateKeyError, makeSlug, pageWindow, paged, searchRegex } from "../../common/utils/query.util"
 
 import { EventDoc, Lean, MODELS, OrgDoc, RegistrationDoc } from "../domain/models"
 
@@ -126,7 +126,7 @@ export class EventsService {
     }
     if (query.category) filter.category = { $in: query.category }
     if (query.mode) filter.mode = { $in: query.mode }
-    if (query.city) filter.city = searchRegex(query.city)
+    Object.assign(filter, locationFilter(query))
     if (query.staff) filter["staffRoles.0"] = { $exists: true }
     if (query.q) {
       const rx = searchRegex(query.q)
@@ -365,8 +365,8 @@ export class EventsService {
     }
   }
 
-  private eventLocation(event: Pick<Lean<EventDoc>, "venue" | "city" | "mode">): string | undefined {
-    const place = [event.venue, event.city]
+  private eventLocation(event: Pick<Lean<EventDoc>, "venue" | "city" | "state" | "country" | "mode">): string | undefined {
+    const place = [event.venue, event.city, event.state, event.country]
       .map((part) => part?.trim())
       .filter(Boolean)
       .join(", ")

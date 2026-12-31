@@ -8,7 +8,7 @@ import { InjectModel } from "@nestjs/mongoose"
 import { Model } from "mongoose"
 
 
-import { makeSlug, pageWindow, paged, searchRegex } from "../../common/utils/query.util"
+import { locationFilter, makeSlug, pageWindow, paged, searchRegex } from "../../common/utils/query.util"
 
 import { Lean, MODELS, ProfileDoc } from "../domain/models"
 
@@ -81,7 +81,7 @@ export class ProfilesService {
     }
     if (query.category) filter.category = { $in: query.category }
     if (query.availability) filter.availability = { $in: query.availability }
-    if (query.city) filter.city = searchRegex(query.city)
+    Object.assign(filter, locationFilter(query))
     if (query.q) {
       const rx = searchRegex(query.q)
       filter.$or = [{ name: rx }, { headline: rx }, { skills: rx }, { category: rx }]

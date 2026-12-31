@@ -8,6 +8,7 @@ import type {
   ApplicationView,
   EventView,
   ListingView,
+  LocationView,
   MyProfileView,
   OrgView,
   ProfileView,
@@ -23,6 +24,13 @@ import type {
   OrgDoc,
   ProfileDoc,
 } from "./models"
+
+/** Rows saved before country and state existed miss those fields, and lean() applies no defaults. */
+const locationOf = (row: LocationView): LocationView => ({
+  country: row.country ?? "",
+  state: row.state ?? "",
+  city: row.city ?? "",
+})
 
 type OrgMap = Map<string, Lean<OrgDoc>>
 
@@ -45,7 +53,7 @@ export const orgView = (o: Lean<OrgDoc>): OrgView => ({
   kind: o.kind,
   about: o.about,
   website: o.website,
-  city: o.city,
+  ...locationOf(o),
   category: o.category,
 })
 
@@ -61,7 +69,7 @@ export const listingView = (
   mode: l.mode,
   level: l.level,
   category: l.category,
-  city: l.city,
+  ...locationOf(l),
   pay: l.pay,
   deadline: iso(l.deadline),
   status: l.status,
@@ -76,7 +84,7 @@ export const eventView = (e: Lean<EventDoc>, org: Lean<OrgDoc>): EventView => ({
   slug: e.slug,
   title: e.title,
   about: e.about,
-  city: e.city,
+  ...locationOf(e),
   venue: e.venue,
   startsAt: e.startsAt.toISOString(),
   mode: e.mode,
@@ -102,7 +110,7 @@ export const profileView = (p: Lean<ProfileDoc>): ProfileView => ({
   name: p.name,
   headline: p.headline,
   about: p.about,
-  city: p.city,
+  ...locationOf(p),
   category: p.category,
   availability: p.availability,
   rate: p.rate,
@@ -121,7 +129,7 @@ export function completeness(p: Lean<ProfileDoc>): number {
   const checks = [
     p.headline,
     p.about,
-    p.city,
+    p.city || p.state || p.country,
     p.category,
     p.skills.length,
     p.services.length,

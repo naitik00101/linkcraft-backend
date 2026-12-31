@@ -9,7 +9,7 @@ import { InjectModel } from "@nestjs/mongoose"
 import { Model, Types } from "mongoose"
 
 
-import { mustBeObjectId, notExpired, pageWindow, paged, searchRegex } from "../../common/utils/query.util"
+import { locationFilter, mustBeObjectId, notExpired, pageWindow, paged, searchRegex } from "../../common/utils/query.util"
 
 import { ApplicationDoc, Lean, ListingDoc, MODELS, OrgDoc } from "../domain/models"
 
@@ -67,7 +67,7 @@ export class ListingsService {
     if (query.mode) filter.mode = { $in: query.mode }
     if (query.level) filter.level = { $in: [...query.level, "any"] }
     if (query.category) filter.category = { $in: query.category }
-    if (query.city) filter.city = searchRegex(query.city)
+    Object.assign(filter, locationFilter(query))
     if (query.orgId) filter.orgId = query.orgId
     if (query.q) {
       const rx = searchRegex(query.q)

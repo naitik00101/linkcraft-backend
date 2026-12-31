@@ -93,7 +93,7 @@ export class EngagementService {
       views.set(String(l._id), { title: l.title, subtitle: `${l.type} · ${l.category}`, href: `/opportunities/${l._id}` })
     )
     events.forEach((e) =>
-      views.set(String(e._id), { title: e.title, subtitle: `${e.city} · ${e.category}`, href: `/events/${e.slug}` })
+      views.set(String(e._id), { title: e.title, subtitle: [e.city || e.country, e.category].filter(Boolean).join(" · "), href: `/events/${e.slug}` })
     )
     profiles.forEach((p) =>
       views.set(String(p._id), { title: p.name, subtitle: p.headline, href: `/freelancers/${p.slug}` })

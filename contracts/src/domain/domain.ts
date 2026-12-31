@@ -92,6 +92,26 @@ const text = (max: number) => z.string().trim().max(max)
 const requiredText = (max: number, message = "This field is required.") =>
   z.string().trim().min(1, message).max(max)
 const urlSchema = z.string().trim().url("Enter a valid link.").max(300)
+/**
+ * A place is stored as the three names the dropdowns show ("India", "Maharashtra", "Pune"). All parts are optional:
+ * some countries have no states or city list, and records saved before country and state existed only have a city.
+ */
+const locationFields = {
+  country: text(80),
+  state: text(80),
+  city: text(80),
+}
+const locationDefaults = {
+  country: locationFields.country.default(""),
+  state: locationFields.state.default(""),
+  city: locationFields.city.default(""),
+}
+/** Search filters: country and state match exactly, city matches any part of the name. */
+const locationQuery = {
+  country: text(80).optional(),
+  state: text(80).optional(),
+  city: text(80).optional(),
+}
 const objectIdSchema = z.string().regex(/^[a-f0-9]{24}$/i, "Invalid id.")
 // null clears a date. Without nullable(), coercion would read null as 1 January 1970.
 const optionalDate = z.coerce.date().nullable().optional()
@@ -122,7 +142,9 @@ export const ExperienceItemSchema = z.object({
 export const UpdateProfileSchema =z.object({
   headline: text(120).optional(),
   about: text(2000).optional(),
-  city: text(80).optional(),
+  country: locationFields.country.optional(),
+  state: locationFields.state.optional(),
+  city: locationFields.city.optional(),
   category: text(60).optional(),
   availability: text(60).optional(),
   rate: text(50).optional(),
@@ -144,7 +166,7 @@ export const FreelancerQuerySchema = z.object({
   q: text(100).optional(),
   category: csv(text(60)),
   availability: csv(text(60)),
-  city: text(80).optional(),
+  ...locationQuery,
   page: pageSchema,
 })
 
@@ -153,7 +175,7 @@ const orgFields = {
   name: requiredText(120, "Enter a name."),
   about: text(2000),
   website: z.union([urlSchema, z.literal("")]),
-  city: text(80),
+  ...locationFields,
   category: text(60),
 }
 export const UpsertOrgSchema = z.object({
@@ -161,7 +183,7 @@ export const UpsertOrgSchema = z.object({
   ...orgFields,
   about: orgFields.about.default(""),
   website: orgFields.website.default(""),
-  city: orgFields.city.default(""),
+  ...locationDefaults,
   category: orgFields.category.default(""),
 })
 /** No defaults here: a PATCH must only touch the fields the client sent. */
@@ -176,14 +198,14 @@ const listingFields = {
   mode: WorkModeSchema,
   level: ExperienceLevelSchema,
   category: requiredText(60, "Pick a category."),
-  city: text(80),
+  ...locationFields,
   pay: text(80),
   deadline: optionalDate,
 }
 export const ListingBodySchema = z.object({
   ...listingFields,
   level: listingFields.level.default("any"),
-  city: listingFields.city.default(""),
+  ...locationDefaults,
   pay: listingFields.pay.default(""),
 })
 /** No defaults here: a PATCH must only touch the fields the client sent. */
@@ -196,7 +218,7 @@ export const ListingQuerySchema =z.object({
   mode: csv(WorkModeSchema),
   level: csv(ExperienceLevelSchema),
   category: csv(text(60)),
-  city: text(80).optional(),
+  ...locationQuery,
   orgId: objectIdSchema.optional(),
   page: pageSchema,
 })
@@ -230,7 +252,7 @@ export const ScheduleItemSchema = z.object({
 const eventFields = {
   title: requiredText(140, "Enter a title."),
   about: requiredText(5000, "Describe the event."),
-  city: text(80),
+  ...locationFields,
   venue: text(120),
   startsAt: z.coerce.date(),
   mode: z.enum(EVENT_MODES),
@@ -243,7 +265,7 @@ const eventFields = {
 }
 export const EventBodySchema = z.object({
   ...eventFields,
-  city: eventFields.city.default(""),
+  ...locationDefaults,
   venue: eventFields.venue.default(""),
   staffRoles: eventFields.staffRoles.default([]),
   schedule: eventFields.schedule.default([]),
@@ -253,7 +275,7 @@ export const UpdateEventSchema = z.object(eventFields).partial()
 export const EventQuerySchema = z.object({
   q: text(100).optional(),
   category: csv(text(60)),
-  city: text(80).optional(),
+  ...locationQuery,
   mode: csv(z.enum(EVENT_MODES)),
   staff: z.enum(["true"]).optional(),
   page: pageSchema,
@@ -329,13 +351,19 @@ export interface Paged<T> {
   total: number
 }
 
-export interface ProfileView {
+/** "" means not given. Old records have a city but no country or state. */
+export interface LocationView {
+  country: string
+  state: string
+  city: string
+}
+
+export interface ProfileView extends LocationView {
   id: string
   slug: string
   name: string
   headline: string
   about: string
-  city: string
   category: string
   availability: string
   rate: string
@@ -352,19 +380,18 @@ export interface MyProfileView extends ProfileView {
   completeness: number
 }
 
-export interface OrgView {
+export interface OrgView extends LocationView {
   id: string
   kind: OrgKind
   slug: string
   name: string
   about: string
   website: string
-  city: string
   category: string
   trust: TrustState
 }
 
-export interface ListingView {
+export interface ListingView extends LocationView {
   id: string
   type: ListingType
   title: string
@@ -372,7 +399,6 @@ export interface ListingView {
   mode: WorkMode
   level: ExperienceLevel
   category: string
-  city: string
   pay: string
   deadline: string | null
   status: ListingStatus
@@ -390,12 +416,11 @@ export interface StaffRoleView {
   pay: string
   deadline: string | null
 }
-export interface EventView {
+export interface EventView extends LocationView {
   id: string
   slug: string
   title: string
   about: string
-  city: string
   venue: string
   startsAt: string
   mode: EventMode

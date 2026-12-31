@@ -82,6 +82,8 @@ export interface ProfileDoc extends Stamps {
   name: string
   headline: string
   about: string
+  country: string
+  state: string
   city: string
   category: string
   availability: string
@@ -103,6 +105,8 @@ export const ProfileSchema = new Schema<ProfileDoc>(
     name: str({ required: true }),
     headline: str(),
     about: str(),
+    country: str(),
+    state: str(),
     city: str({ index: true }),
     category: str({ index: true }),
     availability: str(),
@@ -119,6 +123,8 @@ export const ProfileSchema = new Schema<ProfileDoc>(
   },
   { timestamps: true }
 )
+// Location filter of the freelancer list: country first, then state and city inside it.
+ProfileSchema.index({ country: 1, state: 1, city: 1 })
 // Public freelancer list: opted-in profiles, most recently updated first.
 ProfileSchema.index({ isPublic: 1, isFreelancer: 1, updatedAt: -1 })
 
@@ -129,6 +135,8 @@ export interface OrgDoc extends Stamps {
   name: string
   about: string
   website: string
+  country: string
+  state: string
   city: string
   category: string
   trust: TrustState
@@ -141,6 +149,8 @@ export const OrgSchema = new Schema<OrgDoc>(
     name: str({ required: true }),
     about: str(),
     website: str(),
+    country: str(),
+    state: str(),
     city: str(),
     category: str(),
     trust: { type: String, enum: TRUST_STATES, default: "unverified", index: true },
@@ -159,6 +169,8 @@ export interface ListingDoc extends Stamps {
   mode: WorkMode
   level: ExperienceLevel
   category: string
+  country: string
+  state: string
   city: string
   pay: string
   deadline?: Date | null
@@ -175,6 +187,8 @@ export const ListingSchema = new Schema<ListingDoc>(
     mode: { type: String, enum: WORK_MODES, required: true },
     level: { type: String, enum: EXPERIENCE_LEVELS, default: "any" },
     category: str({ required: true }),
+    country: str(),
+    state: str(),
     city: str(),
     pay: str(),
     deadline: Date,
@@ -185,7 +199,8 @@ export const ListingSchema = new Schema<ListingDoc>(
 )
 // Serves the public browse page: filter by status/type/mode/level/category, newest first.
 ListingSchema.index({ status: 1, type: 1, mode: 1, level: 1, category: 1, createdAt: -1 })
-// Serves the city filter on live listings.
+// Serves the location filter on live listings: country first, then state and city inside it.
+ListingSchema.index({ status: 1, country: 1, state: 1, city: 1 })
 ListingSchema.index({ status: 1, city: 1 })
 // Default browse (newest open listings) and "my listings" both sort by createdAt, which the wide index above cannot serve.
 ListingSchema.index({ status: 1, createdAt: -1 })
@@ -252,6 +267,8 @@ export interface EventDoc extends Stamps {
   slug: string
   title: string
   about: string
+  country: string
+  state: string
   city: string
   venue: string
   startsAt: Date
@@ -280,6 +297,8 @@ export const EventSchema = new Schema<EventDoc>(
     slug: { type: String, required: true, unique: true },
     title: str({ required: true }),
     about: str({ required: true }),
+    country: str(),
+    state: str(),
     city: str({ index: true }),
     venue: str(),
     startsAt: { type: Date, required: true, index: true },
@@ -296,6 +315,8 @@ export const EventSchema = new Schema<EventDoc>(
   },
   { timestamps: true }
 )
+// Location filter of the public event list.
+EventSchema.index({ status: 1, country: 1, state: 1, city: 1 })
 // Public event list: published, upcoming, soonest first.
 EventSchema.index({ status: 1, startsAt: 1 })
 

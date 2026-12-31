@@ -26,6 +26,15 @@ export function searchRegex(q: string): RegExp {
   return new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
 }
 
+/** Location part of a search filter. Country and state come from dropdowns, so they match exactly. */
+export function locationFilter(query: { country?: string; state?: string; city?: string }): Record<string, unknown> {
+  return {
+    ...(query.country ? { country: query.country } : {}),
+    ...(query.state ? { state: query.state } : {}),
+    ...(query.city ? { city: searchRegex(query.city) } : {}),
+  }
+}
+
 /** Mongo condition for "no deadline, or a deadline that has not passed" (also matches missing and null). */
 export const notExpired = () => ({ $not: { $lt: new Date() } })
 

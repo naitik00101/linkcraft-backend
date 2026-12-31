@@ -256,4 +256,39 @@ describe("Regressions (e2e)", () => {
     await admin.agent.post(`/api/admin/contact-messages/${id}/handled`).expect(404)
     expect((await admin.agent.get("/api/admin/contact-messages?status=open")).body.data.total).toBe(0)
   })
+
+  it("location: country, state and city are saved, filtered together and optional", async () => {
+    const pune = { country: "India", state: "Maharashtra", city: "Pune" }
+    const company = await t.owner("Place Owner", "company")
+    const organizer = await t.owner("Place Organizer", "organizer")
+    const freelancer = await t.account("Place Freelancer", ["freelancer"])
+
+    const org = await company.agent.patch("/api/orgs/me").send({ kind: "company", ...pune }).expect(200)
+    expect(org.body.data).toMatchObject(pune)
+    const profile = await freelancer.agent.patch("/api/profiles/me").send({ headline: "Editor", ...pune }).expect(200)
+    expect(profile.body.data).toMatchObject(pune)
+    const inPune = await company.agent.post("/api/listings").send(listingBody({ title: "Axolotl", ...pune })).expect(201)
+    expect(inPune.body.data).toMatchObject(pune)
+    const noPlace = await company.agent.post("/api/listings").send(listingBody({ title: "Axolotl two" })).expect(201)
+    expect(noPlace.body.data).toMatchObject({ country: "", state: "", city: "" })
+    const event = await organizer.agent.post("/api/events").send(eventBody({ title: "Axolotl", ...pune })).expect(201)
+    await organizer.agent.post(`/api/events/${event.body.data.id}/publish`).expect(200)
+
+    const total = async (path: string) => (await request(t.server).get(`/api/${path}`).expect(200)).body.data.total
+    expect(await total("listings?q=axolotl")).toBe(2)
+    for (const list of ["listings", "events", "freelancers"]) {
+      expect(await total(`${list}?country=India`)).toBe(1)
+      expect(await total(`${list}?country=India&state=Maharashtra&city=Pune`)).toBe(1)
+      expect(await total(`${list}?country=India&state=Karnataka`)).toBe(0)
+    }
+
+    // Changing one field leaves the place alone, and an old row without the new fields still loads.
+    const renamed = await company.agent.patch(`/api/listings/${inPune.body.data.id}`).send({ title: "Renamed" }).expect(200)
+    expect(renamed.body.data).toMatchObject(pune)
+    await t.db
+      .collection("listings")
+      .updateOne({ _id: new Types.ObjectId(inPune.body.data.id as string) }, { $unset: { country: "", state: "" } })
+    const old = await request(t.server).get(`/api/listings/${inPune.body.data.id}`).expect(200)
+    expect(old.body.data).toMatchObject({ country: "", state: "", city: "Pune" })
+  })
 })
