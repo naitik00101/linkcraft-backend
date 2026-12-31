@@ -26,11 +26,15 @@ export function searchRegex(q: string): RegExp {
   return new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
 }
 
-/** Location part of a search filter. Country and state come from dropdowns, so they match exactly. */
+/**
+ * Location part of a search filter. Country and state come from dropdowns, so they match exactly.
+ * Rows saved before country and state existed only have a city, so a search down to the city still finds those.
+ */
 export function locationFilter(query: { country?: string; state?: string; city?: string }): Record<string, unknown> {
+  const match = (name: string) => (query.city ? { $in: [name, "", null] } : name)
   return {
-    ...(query.country ? { country: query.country } : {}),
-    ...(query.state ? { state: query.state } : {}),
+    ...(query.country ? { country: match(query.country) } : {}),
+    ...(query.state ? { state: match(query.state) } : {}),
     ...(query.city ? { city: searchRegex(query.city) } : {}),
   }
 }

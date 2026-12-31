@@ -290,5 +290,7 @@ describe("Regressions (e2e)", () => {
       .updateOne({ _id: new Types.ObjectId(inPune.body.data.id as string) }, { $unset: { country: "", state: "" } })
     const old = await request(t.server).get(`/api/listings/${inPune.body.data.id}`).expect(200)
     expect(old.body.data).toMatchObject({ country: "", state: "", city: "Pune" })
+    expect(await total("listings?country=India&state=Maharashtra&city=Pune")).toBe(1)
+    expect(await total("listings?country=India&state=Maharashtra")).toBe(0)
   })
 })
