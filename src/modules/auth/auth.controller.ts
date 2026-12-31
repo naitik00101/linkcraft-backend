@@ -25,6 +25,7 @@ import {
   Query,
   Req,
   Res,
+  UseFilters,
   UseGuards,
 } from "@nestjs/common"
 
@@ -37,7 +38,9 @@ import { AUTH_COOKIES } from "@linkcraft/contracts"
 import { CurrentUser } from "../../common/decorators/current-user.decorator"
 
 import { Public } from "../../common/decorators/public.decorator"
+import { GoogleAuthFailureFilter } from "../../common/filters/google-auth-failure.filter"
 import { GoogleAuthGuard } from "../../common/guards/google-auth.guard"
+import { readOAuthState } from "../../common/utils/oauth-state.util"
 
 import type { AuthenticatedUser } from "../../common/interfaces/authenticated-user.interface"
 import type { Env } from "../../config/env.validation"
@@ -152,8 +155,8 @@ export class AuthController {
 
   /**
    * GET /api/auth/google — public. Starts the Google sign-in redirect.
-   * Query: ?next= (optional), the same `next` path the login/signup pages already use; carried
-   * through Google as the OAuth "state" param and read back in the callback below.
+   * Query: ?next= (optional), the same `next` path the login/signup pages already use, and ?nonce=, a
+   * random value the web app checks on return. Both travel through Google in the OAuth "state" param.
    * The guard itself issues the redirect to Google; nothing runs in this method body.
    */
   @Public()
@@ -168,18 +171,21 @@ export class AuthController {
    * exact redirect_uri), not behind the frontend's same-origin proxy, so a cookie set here would be
    * scoped to the wrong domain. Instead this hands the browser a one-time code and redirects it to
    * the frontend, which calls POST /api/auth/google/exchange (through the proxy) to get real cookies.
+   * Any failure (consent cancelled, code refused) goes back to /login?error=google, never to raw JSON.
    */
   @Public()
+  @UseFilters(GoogleAuthFailureFilter)
   @UseGuards(GoogleAuthGuard)
   @Get("google/callback")
   async googleCallback(@Req() req: Request, @Res() res: Response): Promise<void> {
     const profile = req.user as GoogleProfile
     const code = await this.auth.loginWithGoogle(profile, req.get("user-agent"))
-    const next = typeof req.query.state === "string" ? req.query.state : undefined
+    const { next, nonce } = readOAuthState(req.query.state)
     const frontendUrl = this.config.get("FRONTEND_URL", { infer: true })
     const redirectUrl = new URL("/auth/google/callback", frontendUrl)
     redirectUrl.searchParams.set("code", code)
     if (next) redirectUrl.searchParams.set("next", next)
+    if (nonce) redirectUrl.searchParams.set("nonce", nonce)
     res.redirect(redirectUrl.toString())
   }
 

@@ -212,4 +212,22 @@ describe("Regressions (e2e)", () => {
     await signIn("Wrong!Pass1").expect(401)
     await signIn("Str0ng!Pass").expect(200)
   })
+
+  it("google: a cancelled or failed consent returns to the login page", async () => {
+    const start = await request(t.server)
+      .get("/api/auth/google?next=%2Fdashboard%2Fmember&nonce=abcdefghijklmnop1234")
+      .expect(302)
+    const state = new URL(start.headers.location).searchParams.get("state")!
+    expect(Object.fromEntries(new URLSearchParams(state))).toEqual({
+      next: "/dashboard/member",
+      nonce: "abcdefghijklmnop1234",
+    })
+
+    const denied = await request(t.server)
+      .get(`/api/auth/google/callback?error=access_denied&state=${encodeURIComponent(state)}`)
+      .expect(302)
+    expect(denied.headers.location).toBe(
+      "http://localhost:3000/login?error=google&next=%2Fdashboard%2Fmember"
+    )
+  })
 })
