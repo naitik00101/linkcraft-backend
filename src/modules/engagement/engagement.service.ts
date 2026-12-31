@@ -229,7 +229,7 @@ export class EngagementService {
         : 0,
       this.listings.countDocuments({ ownerId: userId, status: "open" }),
       this.events.countDocuments({ ownerId: userId, status: "published" }),
-      this.registrations.countDocuments({ email }),
+      this.registrations.countDocuments({ email, status: { $ne: "cancelled" } }),
     ])
     return { counts: { unread, saved, sent, shortlisted, received, listings, events, registrations } }
   }

@@ -181,4 +181,21 @@ describe("Regressions (e2e)", () => {
     await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
     await organizer.agent.patch(`/api/events/${id}`).send({ staffRoles: [] }).expect(409)
   })
+
+  it("overview: cancelled registrations are not counted", async () => {
+    const organizer = await t.owner("Count Organizer", "organizer")
+    const member = await t.account("Count Member", ["member"])
+    const event = await organizer.agent.post("/api/events").send(eventBody()).expect(201)
+    const id = event.body.data.id
+    await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
+    await request(t.server)
+      .post(`/api/events/${id}/registrations`)
+      .send({ name: "Count", email: member.email })
+      .expect(201)
+    const registrations = async () =>
+      (await member.agent.get("/api/me/overview").expect(200)).body.data.counts.registrations
+    expect(await registrations()).toBe(1)
+    await member.agent.post(`/api/events/${id}/registrations/cancel`).expect(200)
+    expect(await registrations()).toBe(0)
+  })
 })
