@@ -8,6 +8,7 @@ import { Schema, Types } from "mongoose"
 import type {
   ApplicationKind,
   ApplicationStatus,
+  ContactMessageView,
   EventMode,
   EventStatus,
   ExperienceLevel,
@@ -24,6 +25,8 @@ import type {
 import {
   APPLICATION_KINDS,
   APPLICATION_STATUSES,
+  CONTACT_STATUSES,
+  CONTACT_TOPICS,
   EVENT_MODES,
   EVENT_STATUSES,
   EXPERIENCE_LEVELS,
@@ -56,6 +59,7 @@ export const MODELS = {
   notification: "Notification",
   report: "Report",
   audit: "AuditLog",
+  contact: "ContactMessage",
 } as const
 
 // Shorthand for an ObjectId reference field; extra carries index/required/unique flags.
@@ -427,3 +431,24 @@ export const AuditSchema = new Schema<AuditDoc>(
 )
 // Admin audit log is read newest first.
 AuditSchema.index({ createdAt: -1 })
+
+/** A message from the public contact form. Stored first and emailed second, so a mail outage loses nothing. */
+export interface ContactDoc extends Stamps {
+  name: string
+  email: string
+  topic: ContactMessageView["topic"]
+  message: string
+  status: ContactMessageView["status"]
+}
+export const ContactSchema = new Schema<ContactDoc>(
+  {
+    name: str({ required: true }),
+    email: str({ required: true }),
+    topic: { type: String, enum: CONTACT_TOPICS, required: true },
+    message: str({ required: true }),
+    status: { type: String, enum: CONTACT_STATUSES, default: "open" },
+  },
+  { timestamps: true }
+)
+// Support inbox: filter by status, newest first.
+ContactSchema.index({ status: 1, createdAt: -1 })

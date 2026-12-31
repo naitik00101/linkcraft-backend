@@ -21,6 +21,7 @@ import { HealthController } from "./health/health.controller"
 import { AdminModule } from "./modules/admin/admin.module"
 import { ApplicationsModule } from "./modules/applications/applications.module"
 import { AuthModule } from "./modules/auth/auth.module"
+import { ContactModule } from "./modules/contact/contact.module"
 import { DomainModule } from "./modules/domain/domain.module"
 import { EngagementModule } from "./modules/engagement/engagement.module"
 import { EventsModule } from "./modules/events/events.module"
@@ -61,6 +62,7 @@ import { ProfilesModule } from "./modules/profiles/profiles.module"
     ApplicationsModule,
     EventsModule,
     EngagementModule,
+    ContactModule,
     AdminModule,
   ],
   controllers: [HealthController],

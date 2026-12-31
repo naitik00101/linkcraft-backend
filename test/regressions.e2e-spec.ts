@@ -230,4 +230,30 @@ describe("Regressions (e2e)", () => {
       "http://localhost:3000/login?error=google&next=%2Fdashboard%2Fmember"
     )
   })
+
+  it("contact: messages are stored for admins, emailed to support and can be marked handled", async () => {
+    const admin = await t.admin("Contact Admin")
+    const member = await t.account("Contact Member", ["member"])
+    const body = {
+      name: "Asha",
+      email: "Asha@Example.com",
+      topic: "Something else",
+      message: "How do I verify my page?",
+    }
+    await request(t.server).post("/api/contact").send({ ...body, message: "Hi" }).expect(400)
+    await request(t.server).post("/api/contact").send({ ...body, topic: "Spam" }).expect(400)
+    await request(t.server).post("/api/contact").send(body).expect(200)
+    expect(t.outbox.find((m) => m.method === "sendContactMessage")?.args).toEqual([
+      "support@example.com",
+      { ...body, email: "asha@example.com" },
+    ])
+
+    await member.agent.get("/api/admin/contact-messages").expect(403)
+    const inbox = await admin.agent.get("/api/admin/contact-messages?status=open").expect(200)
+    expect(inbox.body.data.items[0]).toMatchObject({ name: "Asha", status: "open" })
+    const id = inbox.body.data.items[0].id
+    await admin.agent.post(`/api/admin/contact-messages/${id}/handled`).expect(200)
+    await admin.agent.post(`/api/admin/contact-messages/${id}/handled`).expect(404)
+    expect((await admin.agent.get("/api/admin/contact-messages?status=open")).body.data.total).toBe(0)
+  })
 })

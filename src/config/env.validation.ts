@@ -50,6 +50,8 @@ const envFields = z.object({
   SMTP_USER: optionalString,
   SMTP_PASS: optionalString,
   MAIL_FROM: z.string().default("LinkCraft <noreply@linkcraft.dev>"),
+  // Inbox that receives contact form messages. Without it they are only listed in the admin workspace.
+  SUPPORT_EMAIL: z.union([z.literal("").transform(() => undefined), z.string().email()]).optional(),
   GOOGLE_CLIENT_ID: z.string().min(1),
   GOOGLE_CLIENT_SECRET: z.string().min(1),
   GOOGLE_CALLBACK_URL: z.string().url(),

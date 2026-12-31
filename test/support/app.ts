@@ -12,6 +12,7 @@ process.env.GOOGLE_CALLBACK_URL = "http://localhost:4000/api/auth/google/callbac
 process.env.FRONTEND_URL = "http://localhost:3000"
 process.env.ALLOWED_ORIGINS = "http://localhost:3000"
 process.env.BCRYPT_ROUNDS = "4"
+process.env.SUPPORT_EMAIL = "support@example.com"
 
 import { getConnectionToken } from "@nestjs/mongoose"
 import type { NestExpressApplication } from "@nestjs/platform-express"

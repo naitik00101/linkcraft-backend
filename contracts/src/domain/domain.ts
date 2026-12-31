@@ -37,6 +37,13 @@ export const REGISTRATION_STATUSES = ["registered", "waitlist", "cancelled"] as 
 export const SAVE_TARGETS =["listing", "event", "freelancer"] as const
 export const REPORT_TARGETS = ["listing", "event", "profile", "organization"] as const
 export const REPORT_STATUSES = ["open", "resolved", "dismissed"] as const
+export const CONTACT_TOPICS = [
+  "I need help with my account",
+  "I want to report a profile or listing",
+  "I am an organizer or company",
+  "Something else",
+] as const
+export const CONTACT_STATUSES = ["open", "handled"] as const
 // Fixed page size for every paginated list so the frontend and backend agree on page math.
 export const PAGE_SIZE = 20
 
@@ -274,6 +281,17 @@ export const ResolveReportSchema =z.object({
   action: z.enum(["resolve", "dismiss", "remove"]),
   note: text(300).default(""),
 })
+// Public contact form. Visitors need no account, so the email is how support answers them.
+export const ContactBodySchema = z.object({
+  name: requiredText(100, "Enter your name."),
+  email: z.string().trim().toLowerCase().email("Enter a valid email address.").max(200),
+  topic: z.enum(CONTACT_TOPICS),
+  message: z
+    .string()
+    .trim()
+    .min(10, "Write a short message (at least 10 characters).")
+    .max(3000, "Keep the message under 3000 characters."),
+})
 export const AdminPageQuerySchema = z.object({
   q: text(100).optional(),
   status: text(30).optional(),
@@ -301,6 +319,7 @@ export type SaveBodyDto = z.infer<typeof SaveBodySchema>
 export type MessageBodyDto = z.infer<typeof MessageBodySchema>
 export type ReportBodyDto = z.infer<typeof ReportBodySchema>
 export type ResolveReportDto = z.infer<typeof ResolveReportSchema>
+export type ContactBodyDto = z.infer<typeof ContactBodySchema>
 export type AdminPageQuery = z.infer<typeof AdminPageQuerySchema>
 
 export interface Paged<T> {
@@ -459,6 +478,15 @@ export interface ReportView {
   status: ReportStatus
   reporterName: string
   resolution: string
+  createdAt: string
+}
+export interface ContactMessageView {
+  id: string
+  name: string
+  email: string
+  topic: (typeof CONTACT_TOPICS)[number]
+  message: string
+  status: (typeof CONTACT_STATUSES)[number]
   createdAt: string
 }
 export interface AuditView {
