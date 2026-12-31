@@ -430,8 +430,10 @@ export class ApplicationsService {
 
     // Pick the human wording for the alert: "hired" depends on kind (hired/accepted/confirmed), the rest come from LABELS.
     const label = dto.status === "hired" ? FINAL_LABEL[application.kind] : LABELS[dto.status]
-    const path =
-      application.kind === "proposal" ? "/dashboard/freelancer/proposals" : "/dashboard/member/applications"
+    // Freelancers follow proposals on their own page; everything else is under Applications.
+    const workspace = await this.notifications.applicantWorkspace(String(application.applicantId), application.kind)
+    const page = workspace === "freelancer" && application.kind === "proposal" ? "proposals" : "applications"
+    const path = `/dashboard/${workspace}/${page}`
     const title = application.roleName ? `${application.roleName} · ${application.title}` : application.title
     // Tell the applicant. The last argument `true` also sends an email, because a decision on your
     // application matters enough to reach you outside the app. Staff applications name the role; others use the title.
@@ -439,7 +441,6 @@ export class ApplicationsService {
     await this.notifications.notify(
       String(application.applicantId),
       `Your application for ${application.roleName || application.title} was ${label}`,
-      // Proposals belong to the freelancer workspace; job and staff applications belong to the member workspace.
       path,
       true,
       (applicant) =>

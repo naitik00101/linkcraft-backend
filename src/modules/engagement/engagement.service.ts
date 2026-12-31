@@ -151,7 +151,9 @@ export class EngagementService {
     const peerId = senderIsApplicant ? application.ownerId : application.applicantId
     // The owner of a staff application is an organizer, the owner of any other application is a company.
     const ownerWorkspace = application.kind === "staff" ? "organizer" : "company"
-    const peerWorkspace = senderIsApplicant ? ownerWorkspace : "member"
+    const peerWorkspace = senderIsApplicant
+      ? ownerWorkspace
+      : await this.notifications.applicantWorkspace(String(peerId), application.kind)
     const path = `/dashboard/${peerWorkspace}/messages`
     const subjectTitle = application.roleName ? `${application.roleName} · ${application.title}` : application.title
     const preview = this.previewText(text)

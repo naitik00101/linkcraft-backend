@@ -120,4 +120,24 @@ describe("Regressions (e2e)", () => {
 
     await member.agent.delete(`/api/saves?targetType=listing&targetId=${"z".repeat(24)}`).expect(404)
   })
+
+  it("notifications: applicant links open a workspace the applicant really has", async () => {
+    const company = await t.owner("Links Owner", "company")
+    const freelancer = await t.account("Links Freelancer", ["freelancer"])
+    const job = await company.agent.post("/api/listings").send(listingBody()).expect(201)
+    const applied = await freelancer.agent
+      .post(`/api/listings/${job.body.data.id}/applications`)
+      .send({})
+      .expect(201)
+    const latestLink = async () =>
+      (await freelancer.agent.get("/api/me/notifications").expect(200)).body.data.items[0].link
+
+    await company.agent.post(`/api/applications/${applied.body.data.id}/messages`).send({ text: "Hi" }).expect(201)
+    expect(await latestLink()).toBe("/dashboard/freelancer/messages")
+    await company.agent
+      .patch(`/api/applications/${applied.body.data.id}/status`)
+      .send({ status: "shortlisted" })
+      .expect(200)
+    expect(await latestLink()).toBe("/dashboard/freelancer/applications")
+  })
 })
