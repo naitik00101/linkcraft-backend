@@ -306,6 +306,8 @@ export interface RegistrationDoc extends Stamps {
   email: string
   userId?: Id
   status: RegistrationStatus
+  // Who cancelled. An attendee may sign up again; someone the organizer removed may not.
+  cancelledBy?: "attendee" | "organizer"
 }
 export const RegistrationSchema = new Schema<RegistrationDoc>(
   {
@@ -314,6 +316,7 @@ export const RegistrationSchema = new Schema<RegistrationDoc>(
     email: { type: String, required: true, lowercase: true, trim: true },
     userId: ref("User", { index: true }),
     status: { type: String, enum: REGISTRATION_STATUSES, default: "registered" },
+    cancelledBy: { type: String, enum: ["attendee", "organizer"] },
   },
   { timestamps: true }
 )

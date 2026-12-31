@@ -46,4 +46,30 @@ describe("Regressions (e2e)", () => {
     await member.agent.post(`/api/applications/${first.body.data.id}/withdraw`).expect(200)
     await member.agent.post(url).send({}).expect(409)
   })
+
+  it("registrations: a cancelled attendee can return to the back of the queue, a removed one cannot", async () => {
+    const organizer = await t.owner("Return Organizer", "organizer")
+    const member = await t.account("Return Member", ["member"])
+    const event = await organizer.agent.post("/api/events").send(eventBody({ capacity: 1 })).expect(201)
+    const id = event.body.data.id
+    await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
+    const register = (email: string) =>
+      request(t.server).post(`/api/events/${id}/registrations`).send({ name: "Guest", email })
+
+    await register(member.email).expect(201)
+    await register("first-in-line@x.com").expect(201)
+    await member.agent.post(`/api/events/${id}/registrations/cancel`).expect(200)
+    const waiting = await register("second-in-line@x.com").expect(201)
+
+    const back = await register(member.email).expect(201)
+    expect(back.body.data.status).toBe("waitlist")
+    expect(new Date(back.body.data.createdAt).getTime()).toBeGreaterThan(
+      new Date(waiting.body.data.createdAt).getTime()
+    )
+
+    await organizer.agent.post(`/api/events/${id}/registrations/${waiting.body.data.id}/cancel`).expect(200)
+    await register("second-in-line@x.com").expect(409)
+    const detail = await request(t.server).get(`/api/events/${event.body.data.slug}`).expect(200)
+    expect(detail.body.data.registeredCount).toBe(1)
+  })
 })

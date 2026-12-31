@@ -151,7 +151,9 @@ export class EventsService {
     mustExist(event, "Event not found")
     // Past events take no new sign-ups.
     mustBeValid(event.startsAt >= new Date(), "This event has already started")
-    mustBeFree(!(await this.registrations.exists({ eventId, email: dto.email })), "This email is already registered")
+    const previous = await this.registrations.findOne({ eventId, email: dto.email }).lean<Lean<RegistrationDoc>>()
+    mustBeFree(!previous || previous.status === "cancelled", "This email is already registered")
+    mustBeFree(previous?.cancelledBy !== "organizer", "The organizer cancelled this registration")
 
     const seat = await this.model.updateOne(
       // Seat claim: the capacity check and the increment are one atomic update, so no overbooking.
@@ -163,8 +165,11 @@ export class EventsService {
 
     let registration: Lean<RegistrationDoc>
     try {
-      const created = await this.registrations.create({ eventId, name: dto.name, email: dto.email, status })
-      registration = created.toObject() as Lean<RegistrationDoc>
+      registration = previous
+        ? await this.reopenRegistration(previous._id, dto.name, status)
+        : ((
+            await this.registrations.create({ eventId, name: dto.name, email: dto.email, status })
+          ).toObject() as Lean<RegistrationDoc>)
     } catch (error) {
       if (status === "registered") await this.model.updateOne({ _id: eventId }, { $inc: { registeredCount: -1 } })
       if (isDuplicateKeyError(error)) {
@@ -186,6 +191,26 @@ export class EventsService {
       .catch((error: Error) => this.logger.error(`registration email failed: ${error.message}`))
 
     return this.registrationView(registration)
+  }
+
+  /**
+   * Signing up again after cancelling reuses the cancelled row (one row per email and event).
+   * createdAt is the waitlist position, so it restarts now: a returning person queues behind everyone already waiting.
+   */
+  private async reopenRegistration(
+    id: RegistrationDoc["eventId"],
+    name: string,
+    status: "registered" | "waitlist"
+  ): Promise<Lean<RegistrationDoc>> {
+    const reopened = await this.registrations
+      .findOneAndUpdate(
+        { _id: id, status: "cancelled" },
+        { $set: { name, status, createdAt: new Date() }, $unset: { cancelledBy: "" } },
+        { new: true, overwriteImmutable: true }
+      )
+      .lean<Lean<RegistrationDoc>>()
+    mustBeFree(reopened, "This email is already registered")
+    return reopened
   }
 
   /** Cancels a registration by id (organizer or attendee) or by the caller's email, freeing a confirmed seat for the waitlist. */
@@ -217,10 +242,11 @@ export class EventsService {
 
     mustBeFree(reg.status !== "cancelled", "Registration already cancelled")
 
+    const byAttendee = reg.email.toLowerCase() === user.email.toLowerCase()
     // Guard against concurrent cancels on the same row so registeredCount is decremented at most once.
     const updated = await this.registrations.updateOne(
       { _id: reg._id, status: reg.status },
-      { $set: { status: "cancelled" } }
+      { $set: { status: "cancelled", cancelledBy: byAttendee ? "attendee" : "organizer" } }
     )
     mustBeFree(updated.modifiedCount === 1, "Registration already cancelled")
 
