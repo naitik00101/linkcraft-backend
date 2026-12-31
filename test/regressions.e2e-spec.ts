@@ -254,6 +254,8 @@ describe("Regressions (e2e)", () => {
     const id = inbox.body.data.items[0].id
     await admin.agent.post(`/api/admin/contact-messages/${id}/handled`).expect(200)
     await admin.agent.post(`/api/admin/contact-messages/${id}/handled`).expect(404)
+    const audit = await admin.agent.get("/api/admin/audit").expect(200)
+    expect(audit.body.data.items.filter((a: { targetId: string }) => a.targetId === id)).toHaveLength(1)
     expect((await admin.agent.get("/api/admin/contact-messages?status=open")).body.data.total).toBe(0)
   })
 

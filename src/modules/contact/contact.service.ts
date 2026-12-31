@@ -18,7 +18,7 @@ import type {
 import { mustExist } from "../../common/errors/rules"
 import { mustBeObjectId, paged, pageWindow } from "../../common/utils/query.util"
 import type { Env } from "../../config/env.validation"
-import { ContactDoc, Lean, MODELS } from "../domain/models"
+import { AuditDoc, ContactDoc, Lean, MODELS } from "../domain/models"
 import { MailService } from "../mail/mail.service"
 
 @Injectable()
@@ -28,6 +28,7 @@ export class ContactService {
 
   constructor(
     @InjectModel(MODELS.contact) private readonly model: Model<ContactDoc>,
+    @InjectModel(MODELS.audit) private readonly audit: Model<AuditDoc>,
     private readonly mail: MailService,
     config: ConfigService<Env, true>
   ) {
@@ -67,10 +68,17 @@ export class ContactService {
     )
   }
 
-  async markHandled(id: string): Promise<MessageResponse> {
+  async markHandled(adminId: string, id: string): Promise<MessageResponse> {
     mustBeObjectId(id, "Message not found")
     const updated = await this.model.findOneAndUpdate({ _id: id, status: "open" }, { $set: { status: "handled" } })
     mustExist(updated, "Open message not found")
+    await this.audit.create({
+      adminId,
+      action: "contact.handled",
+      targetType: "contact",
+      targetId: id,
+      note: updated.topic,
+    })
     return { message: "Marked as handled" }
   }
 }

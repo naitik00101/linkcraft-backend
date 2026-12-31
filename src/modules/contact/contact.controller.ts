@@ -5,6 +5,7 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Query } from "@nestjs/common"
 import { Throttle } from "@nestjs/throttler"
 
+import { CurrentUser } from "../../common/decorators/current-user.decorator"
 import { Public } from "../../common/decorators/public.decorator"
 import { Roles } from "../../common/decorators/roles.decorator"
 import { AdminPageQueryDto, ContactBody } from "../domain/dto"
@@ -32,7 +33,7 @@ export class ContactController {
   @Roles("admin")
   @Post("admin/contact-messages/:id/handled")
   @HttpCode(200)
-  markHandled(@Param("id") id: string) {
-    return this.contact.markHandled(id)
+  markHandled(@CurrentUser("id") adminId: string, @Param("id") id: string) {
+    return this.contact.markHandled(adminId, id)
   }
 }
