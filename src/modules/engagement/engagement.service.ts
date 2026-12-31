@@ -123,13 +123,15 @@ export class EngagementService {
     return application
   }
 
+  /** Oldest first. Opening a chat returns its newest 200 messages; polling with `after` returns what came next. */
   async thread(userId: string, applicationId: string, after?: Date): Promise<MessageView[]> {
     await this.party(userId, applicationId)
     const rows = await this.messages
       .find({ applicationId, ...(after ? { createdAt: { $gt: after } } : {}) })
-      .sort({ createdAt: 1 })
+      .sort({ createdAt: after ? 1 : -1 })
       .limit(200)
       .lean<Lean<MessageDoc>[]>()
+    if (!after) rows.reverse()
     return rows.map((m) => this.view(m, userId))
   }
 

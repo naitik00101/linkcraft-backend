@@ -3,6 +3,7 @@
  * Every test creates its own accounts and can run alone: npm run test:e2e -- regressions -t "<name>"
  */
 
+import { Types } from "mongoose"
 import request from "supertest"
 
 import { eventBody, inDays, listingBody, startApp, type TestApp } from "./support/app"
@@ -71,5 +72,32 @@ describe("Regressions (e2e)", () => {
     await register("second-in-line@x.com").expect(409)
     const detail = await request(t.server).get(`/api/events/${event.body.data.slug}`).expect(200)
     expect(detail.body.data.registeredCount).toBe(1)
+  })
+
+  it("messages: a long conversation opens on its newest messages", async () => {
+    const company = await t.owner("Chat Owner", "company")
+    const member = await t.account("Chat Member", ["member"])
+    const listing = await company.agent.post("/api/listings").send(listingBody()).expect(201)
+    const application = await member.agent
+      .post(`/api/listings/${listing.body.data.id}/applications`)
+      .send({})
+      .expect(201)
+    const applicationId = application.body.data.id
+    const start = Date.now() - 60_000
+    await t.db.collection("messages").insertMany(
+      Array.from({ length: 205 }, (_, i) => ({
+        applicationId: new Types.ObjectId(applicationId),
+        senderId: new Types.ObjectId(member.id),
+        senderName: "Chat Member",
+        text: `Message ${i}`,
+        createdAt: new Date(start + i),
+        updatedAt: new Date(start + i),
+      }))
+    )
+    const thread = await company.agent.get(`/api/applications/${applicationId}/messages`).expect(200)
+    const texts = thread.body.data.map((m: { text: string }) => m.text)
+    expect(texts).toHaveLength(200)
+    expect(texts[0]).toBe("Message 5")
+    expect(texts.at(-1)).toBe("Message 204")
   })
 })
