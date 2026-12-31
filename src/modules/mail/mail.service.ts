@@ -43,16 +43,15 @@ export class MailService {
 
   constructor(config: ConfigService<Env, true>) {
     const host = config.get("SMTP_HOST", { infer: true })
+    const user = config.get("SMTP_USER", { infer: true })
     this.from = config.get("MAIL_FROM", { infer: true })
     this.frontendUrl = config.get("FRONTEND_URL", { infer: true }).replace(/\/+$/, "")
     this.transporter = host
       ? createTransport({
           host,
           port: config.get("SMTP_PORT", { infer: true }),
-          auth: {
-            user: config.get("SMTP_USER", { infer: true }),
-            pass: config.get("SMTP_PASS", { infer: true }),
-          },
+          // Relays that trust the network have no login; an empty auth block would make every send fail.
+          ...(user ? { auth: { user, pass: config.get("SMTP_PASS", { infer: true }) } } : {}),
         })
       : null
   }
