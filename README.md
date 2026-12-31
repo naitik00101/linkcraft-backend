@@ -11,12 +11,13 @@ npm install
 npm run dev
 ```
 
-Set `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` (32+ characters each) in `.env`. The API listens on `http://localhost:4000/api`.
+Set `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` (32+ characters each) in `.env`. They must differ from each other. `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_CALLBACK_URL` are required too: the example values let the API start, and Google sign-in works once you put in real credentials. The API listens on `http://localhost:4000/api`.
 
 | Script | Does |
 | --- | --- |
 | `npm run dev` | Start with watch |
 | `npm run build` / `npm start` | Production build and run |
+| `npm run seed` | Demo accounts and listings (only on an empty database) |
 | `npm run typecheck` | Type check |
 | `npm test` | Unit tests |
 | `npm run test:e2e` | End-to-end tests (needs MongoDB) |
