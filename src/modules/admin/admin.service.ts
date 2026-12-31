@@ -147,7 +147,7 @@ export class AdminService {
   async removeListing(adminId: string, id: string): Promise<MessageResponse> {
     mustBeObjectId(id, "Listing not found")
     const result = await this.listings.updateOne({ _id: id }, { $set: { status: "removed" } })
-    mustExist(result.matchedCount, "Listing not found")
+    mustExist(result.matchedCount > 0, "Listing not found")
     await this.log(adminId, "listing.remove", "listing", id)
     return { message: "Listing removed" }
   }
