@@ -100,4 +100,24 @@ describe("Regressions (e2e)", () => {
     expect(texts[0]).toBe("Message 5")
     expect(texts.at(-1)).toBe("Message 204")
   })
+
+  it("saves: hides items that were removed or hidden, and rejects malformed ids", async () => {
+    const company = await t.owner("Saves Owner", "company")
+    const freelancer = await t.account("Saves Freelancer", ["freelancer"])
+    const member = await t.account("Saves Member", ["member"])
+    const admin = await t.admin("Saves Admin")
+    const listing = await company.agent.post("/api/listings").send(listingBody()).expect(201)
+    const profile = await freelancer.agent.patch("/api/profiles/me").send({ headline: "Writer" }).expect(200)
+    const save = (targetType: string, targetId: string) =>
+      member.agent.post("/api/saves").send({ targetType, targetId }).expect(200)
+    await save("listing", listing.body.data.id)
+    await save("freelancer", profile.body.data.id)
+    expect((await member.agent.get("/api/me/saves")).body.data).toHaveLength(2)
+
+    await admin.agent.post(`/api/admin/listings/${listing.body.data.id}/remove`).expect(200)
+    await freelancer.agent.patch("/api/profiles/me").send({ isPublic: false }).expect(200)
+    expect((await member.agent.get("/api/me/saves")).body.data).toEqual([])
+
+    await member.agent.delete(`/api/saves?targetType=listing&targetId=${"z".repeat(24)}`).expect(404)
+  })
 })

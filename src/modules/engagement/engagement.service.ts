@@ -54,7 +54,7 @@ export class EngagementService {
     mustBeObjectId(dto.targetId, "Item not found")
     if (dto.targetType === "listing") return Boolean(await this.listings.exists({ _id: dto.targetId, status: { $ne: "removed" } }))
     if (dto.targetType === "event") return Boolean(await this.events.exists({ _id: dto.targetId, status: "published" }))
-    return Boolean(await this.profiles.exists({ _id: dto.targetId, isPublic: true }))
+    return Boolean(await this.profiles.exists({ _id: dto.targetId, isPublic: true, isFreelancer: true }))
   }
 
   async save(userId: string, dto: SaveBodyDto): Promise<{ saved: true }> {
@@ -68,6 +68,7 @@ export class EngagementService {
   }
 
   async unsave(userId: string, dto: SaveBodyDto): Promise<{ saved: false }> {
+    mustBeObjectId(dto.targetId, "Item not found")
     await this.saves.deleteOne({ userId, targetType: dto.targetType, targetId: dto.targetId })
     return { saved: false }
   }
@@ -75,10 +76,17 @@ export class EngagementService {
   async mySaves(userId: string): Promise<SaveView[]> {
     const rows = await this.saves.find({ userId }).sort({ createdAt: -1 }).limit(100).lean<Lean<SaveDoc>[]>()
     const idsOf = (type: string) => rows.filter((r) => r.targetType === type).map((r) => r.targetId)
+    // Same visibility rules as the public pages, so a saved item never links to a 404.
     const [listings, events, profiles] = await Promise.all([
-      this.listings.find({ _id: { $in: idsOf("listing") } }).lean<Lean<ListingDoc>[]>(),
-      this.events.find({ _id: { $in: idsOf("event") } }).lean<Lean<EventDoc>[]>(),
-      this.profiles.find({ _id: { $in: idsOf("freelancer") } }).lean<Lean<ProfileDoc>[]>(),
+      this.listings
+        .find({ _id: { $in: idsOf("listing") }, status: { $ne: "removed" } })
+        .lean<Lean<ListingDoc>[]>(),
+      this.events
+        .find({ _id: { $in: idsOf("event") }, status: { $ne: "draft" } })
+        .lean<Lean<EventDoc>[]>(),
+      this.profiles
+        .find({ _id: { $in: idsOf("freelancer") }, isPublic: true, isFreelancer: true })
+        .lean<Lean<ProfileDoc>[]>(),
     ])
     const views = new Map<string, Omit<SaveView, "id" | "targetType" | "targetId">>()
     listings.forEach((l) =>
