@@ -96,7 +96,7 @@ export class AdminService {
   }
 
   async listReports(query: AdminPageQuery): Promise<Paged<ReportView>> {
-    const filter = query.status ? { status: query.status } : {}
+    const filter: Record<string, unknown> = query.status ? { status: query.status } : {}
     const { skip, limit } = pageWindow(query.page)
     const [rows, total] = await Promise.all([
       this.reports.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean<Lean<ReportDoc>[]>(),

@@ -273,7 +273,7 @@ export class ApplicationsService {
     const target = input.listingId
       ? { listingId: input.listingId }
       : { eventId: input.eventId, roleId: input.roleId }
-    const withdrawn = { applicantId: input.applicantId, ...target, status: "withdrawn" }
+    const withdrawn: Record<string, unknown> = { applicantId: input.applicantId, ...target, status: "withdrawn" }
     const previous = await this.model.findOne(withdrawn).lean<Lean<ApplicationDoc>>()
     if (!previous) return null
     const rounds = previous.history.filter((h) => h.status === "applied").length

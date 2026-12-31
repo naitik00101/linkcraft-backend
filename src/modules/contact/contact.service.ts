@@ -46,7 +46,7 @@ export class ContactService {
   }
 
   async list(query: AdminPageQuery): Promise<Paged<ContactMessageView>> {
-    const filter = query.status ? { status: query.status } : {}
+    const filter: Record<string, unknown> = query.status ? { status: query.status } : {}
     const { skip, limit } = pageWindow(query.page)
     const [rows, total] = await Promise.all([
       this.model.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean<Lean<ContactDoc>[]>(),
