@@ -157,7 +157,7 @@ export interface ListingDoc extends Stamps {
   category: string
   city: string
   pay: string
-  deadline?: Date
+  deadline?: Date | null
   status: ListingStatus
   closeReason: string
 }
@@ -265,7 +265,7 @@ export interface EventDoc extends Stamps {
     slots: number
     filled: number
     pay: string
-    deadline?: Date
+    deadline?: Date | null
   }[]
   schedule: { time: string; what: string }[]
 }

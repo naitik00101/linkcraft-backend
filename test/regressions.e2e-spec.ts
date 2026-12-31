@@ -159,4 +159,15 @@ describe("Regressions (e2e)", () => {
     await request(t.server).get(`/api/listings/${expired.id}`).expect(200)
     expect(openEnded.deadline).toBeNull()
   })
+
+  it("listings: a deadline can be cleared, and a malformed company id is a 400", async () => {
+    const company = await t.owner("Clear Owner", "company")
+    const listing = await company.agent.post("/api/listings").send(listingBody({ deadline: inDays(3) })).expect(201)
+    const cleared = await company.agent
+      .patch(`/api/listings/${listing.body.data.id}`)
+      .send({ deadline: null })
+      .expect(200)
+    expect(cleared.body.data.deadline).toBeNull()
+    await request(t.server).get(`/api/listings?orgId=${"z".repeat(24)}`).expect(400)
+  })
 })

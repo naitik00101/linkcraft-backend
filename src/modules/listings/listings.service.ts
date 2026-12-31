@@ -68,7 +68,7 @@ export class ListingsService {
     if (query.level) filter.level = { $in: [...query.level, "any"] }
     if (query.category) filter.category = { $in: query.category }
     if (query.city) filter.city = searchRegex(query.city)
-    if (query.orgId && Types.ObjectId.isValid(query.orgId)) filter.orgId = query.orgId
+    if (query.orgId) filter.orgId = query.orgId
     if (query.q) {
       const rx = searchRegex(query.q)
       filter.$or = [{ title: rx }, { description: rx }, { category: rx }]
