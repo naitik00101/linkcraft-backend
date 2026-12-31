@@ -55,6 +55,9 @@ import type { ApplicationView, ApplicationsQuery, ApplyBodyDto, ChangeStatusDto,
 // The database status is always "hired", but people expect different words per kind:
 // a job is "hired", a project proposal is "accepted", an event crew member is "confirmed".
 const FINAL_LABEL = { application: "hired", proposal: "accepted", staff: "confirmed" } as const
+// How often one person may apply to the same target in total. Every round alerts the owner, so an endless
+// apply/withdraw loop would be a way to flood someone's inbox.
+const MAX_APPLY_ROUNDS = 3
 // Wording for the non-final statuses, used in the alert text "Your application for X was <label>".
 // "rejected" is softened to "not selected" on purpose, because the applicant reads this text.
 const LABELS: Record<string, string> = {
@@ -234,16 +237,18 @@ export class ApplicationsService {
   }
 
   /**
-   * Creates the row with its first history entry; a duplicate-key error becomes a friendly 409.
+   * Creates the row with its first history entry, or reopens the caller's own withdrawn row.
    *
    * Who may call: only applyToListing and applyToStaffRole (private helper).
    * Returns: the saved application as a plain object (same shape a lean() query returns).
-   * Throws: 409 "You have already applied" when a unique index already holds a row for this person,
+   * Throws: 409 "You have already applied" when a unique index already holds an active row for this person,
    * either (applicantId, listingId) for listings or (applicantId, eventId, roleId) for staff roles.
    */
   private async insert(input: Record<string, unknown>): Promise<Lean<ApplicationDoc>> {
     // Every application starts at "applied". The history array records each status with a time,
     // which the frontend shows as a timeline ("Applied 2 Jan → Shortlisted 4 Jan → ...").
+    const reopened = await this.reopenWithdrawn(input)
+    if (reopened) return reopened
     // orConflict catches Mongo's duplicate-key error (11000). The uniqueness check runs inside MongoDB,
     // so even two clicks in the same millisecond produce only one row; the loser gets a friendly 409.
     // console.debug("[applications] insert", input.applicantId, input.listingId ?? input.eventId)
@@ -257,6 +262,30 @@ export class ApplicationsService {
     )
     // create() returns a full Mongoose document; toObject() turns it into the plain shape applicationView expects.
     return doc.toObject() as Lean<ApplicationDoc>
+  }
+
+  /**
+   * Applying again after withdrawing. The unique index allows one row per person and target, so the old row goes
+   * back to "applied" with the new note; its history keeps every earlier step.
+   * Returns null when there is nothing to reopen, and insert() then takes the normal path.
+   */
+  private async reopenWithdrawn(input: Record<string, unknown>): Promise<Lean<ApplicationDoc> | null> {
+    const target = input.listingId
+      ? { listingId: input.listingId }
+      : { eventId: input.eventId, roleId: input.roleId }
+    const withdrawn = { applicantId: input.applicantId, ...target, status: "withdrawn" }
+    const previous = await this.model.findOne(withdrawn).lean<Lean<ApplicationDoc>>()
+    if (!previous) return null
+    const rounds = previous.history.filter((h) => h.status === "applied").length
+    mustBeFree(rounds < MAX_APPLY_ROUNDS, "You have withdrawn from this too many times to apply again")
+    // status stays in the filter, so a double click reopens the row once and the second click gets the 409.
+    return this.model
+      .findOneAndUpdate(
+        withdrawn,
+        { $set: { ...input, status: "applied" }, $push: { history: { status: "applied", at: new Date() } } },
+        { new: true }
+      )
+      .lean<Lean<ApplicationDoc>>()
   }
 
   /**
