@@ -6,6 +6,7 @@ import { createZodDto } from "nestjs-zod"
 
 import {
   ActiveRoleSchema,
+  CompleteOnboardingSchema,
   AddRoleSchema,
   AdminPageQuerySchema,
   ApplicationsQuerySchema,
@@ -24,7 +25,6 @@ import {
   MessagesQuerySchema,
   NotificationsQuerySchema,
   OrgKindQuerySchema,
-  RegistrationBodySchema,
   ReportBodySchema,
   ResolveReportSchema,
   RolePrefsSchema,
@@ -41,6 +41,7 @@ export class UpdateProfileBody extends createZodDto(UpdateProfileSchema) {}
 export class AddRoleBody extends createZodDto(AddRoleSchema) {}
 export class RolePrefsBody extends createZodDto(RolePrefsSchema) {}
 export class ActiveRoleBody extends createZodDto(ActiveRoleSchema) {}
+export class CompleteOnboardingBody extends createZodDto(CompleteOnboardingSchema) {}
 export class FreelancerQueryDto extends createZodDto(FreelancerQuerySchema) {}
 export class UpsertOrgBody extends createZodDto(UpsertOrgSchema) {}
 export class UpdateOrgBody extends createZodDto(UpdateOrgSchema) {}
@@ -58,7 +59,6 @@ export class ApplicationsQueryDto extends createZodDto(ApplicationsQuerySchema) 
 export class EventBody extends createZodDto(EventBodySchema) {}
 export class UpdateEventBody extends createZodDto(UpdateEventSchema) {}
 export class EventQueryDto extends createZodDto(EventQuerySchema) {}
-export class RegistrationBody extends createZodDto(RegistrationBodySchema) {}
 export class SaveBody extends createZodDto(SaveBodySchema) {}
 export class MessageBody extends createZodDto(MessageBodySchema) {}
 export class MessagesQueryDto extends createZodDto(MessagesQuerySchema) {}

@@ -13,7 +13,7 @@ import { Reflector } from "@nestjs/core"
 import type { Request } from "express"
 import type { UserRole } from "@linkcraft/contracts"
 
-import { ROLES_KEY } from "../decorators/roles.decorator"
+import { ONBOARDED_KEY, ROLES_KEY } from "../decorators/roles.decorator"
 import type { AuthenticatedUser } from "../interfaces/authenticated-user.interface"
 
 @Injectable()
@@ -22,18 +22,19 @@ export class RolesGuard implements CanActivate {
 
   /** Allow through if no @Roles() metadata is set; otherwise require at least one matching role. */
   canActivate(context: ExecutionContext): boolean {
-    const required = this.reflector.getAllAndOverride<UserRole[] | undefined>(
-      ROLES_KEY,
-      [context.getHandler(), context.getClass()]
-    )
-    if (!required?.length) return true
+    const targets = [context.getHandler(), context.getClass()]
+    const required = this.reflector.getAllAndOverride<UserRole[] | undefined>(ROLES_KEY, targets)
+    const onboarded = this.reflector.getAllAndOverride<UserRole[] | undefined>(ONBOARDED_KEY, targets)
+    if (!required?.length && !onboarded?.length) return true
 
     const user = context.switchToHttp().getRequest<Request>().user as
       | AuthenticatedUser
       | undefined
-    // console.debug("[RolesGuard] required:", required, "userRoles:", user?.roles)
-    if (!user?.roles.some((role) => required.includes(role))) {
+    if (required?.length && !user?.roles.some((role) => required.includes(role))) {
       throw new ForbiddenException("Your account does not have access to this resource")
+    }
+    if (onboarded?.length && !user?.onboardedRoles.some((role) => onboarded.includes(role))) {
+      throw new ForbiddenException("Finish setting up your account first.")
     }
     return true
   }

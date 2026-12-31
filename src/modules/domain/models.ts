@@ -1,6 +1,6 @@
 /**
  * Mongoose schemas and indexes for every business collection.
- * Indexes are part of the business rules: the unique ones are what block duplicate applications, registrations and saves.
+ * Indexes are part of the business rules: the unique ones are what block duplicate applications and saves.
  */
 
 import { Schema, Types } from "mongoose"
@@ -8,13 +8,16 @@ import { Schema, Types } from "mongoose"
 import type {
   ApplicationKind,
   ApplicationStatus,
+  EmploymentType,
   EventMode,
   EventStatus,
   ExperienceLevel,
+  Language,
   ListingStatus,
   ListingType,
+  NoticePeriod,
   OrgKind,
-  RegistrationStatus,
+  OrgSize,
   ReportStatus,
   ReportTarget,
   SaveTarget,
@@ -24,13 +27,16 @@ import type {
 import {
   APPLICATION_KINDS,
   APPLICATION_STATUSES,
+  EMPLOYMENT_TYPES,
   EVENT_MODES,
   EVENT_STATUSES,
   EXPERIENCE_LEVELS,
+  LANGUAGES,
   LISTING_STATUSES,
   LISTING_TYPES,
+  NOTICE_PERIODS,
   ORG_KINDS,
-  REGISTRATION_STATUSES,
+  ORG_SIZES,
   REPORT_STATUSES,
   REPORT_TARGETS,
   SAVE_TARGETS,
@@ -50,7 +56,6 @@ export const MODELS = {
   listing: "Listing",
   application: "Application",
   event: "Event",
-  registration: "Registration",
   save: "Save",
   message: "Message",
   notification: "Notification",
@@ -88,6 +93,13 @@ export interface ProfileDoc extends Stamps {
   rate: string
   yearsExperience: number
   skills: string[]
+  jobRoles: string[]
+  employmentTypes: EmploymentType[]
+  workModes: WorkMode[]
+  noticePeriod: NoticePeriod | ""
+  languages: Language[]
+  expectedPay: string
+  phone: string
   links: string[]
   services: { title: string; price: string; time: string }[]
   projects: { title: string; desc: string; image?: string }[]
@@ -110,6 +122,13 @@ export const ProfileSchema = new Schema<ProfileDoc>(
     rate: str(),
     yearsExperience: { type: Number, default: 0 },
     skills: { type: [String], default: [] },
+    jobRoles: { type: [String], default: [], index: true },
+    employmentTypes: { type: [String], enum: EMPLOYMENT_TYPES, default: [] },
+    workModes: { type: [String], enum: WORK_MODES, default: [] },
+    noticePeriod: { type: String, enum: [...NOTICE_PERIODS, ""], default: "" },
+    languages: { type: [String], enum: LANGUAGES, default: [] },
+    expectedPay: str(),
+    phone: str(),
     links: { type: [String], default: [] },
     services: { type: [{ _id: false, title: String, price: String, time: String }], default: [] },
     projects: { type: [{ _id: false, title: String, desc: String, image: String }], default: [] },
@@ -133,6 +152,8 @@ export interface OrgDoc extends Stamps {
   website: string
   city: string
   category: string
+  size: OrgSize | ""
+  foundedYear: number | null
   trust: TrustState
   parentOrgId: Id | null
 }
@@ -146,6 +167,8 @@ export const OrgSchema = new Schema<OrgDoc>(
     website: str(),
     city: str(),
     category: str(),
+    size: { type: String, enum: [...ORG_SIZES, ""], default: "" },
+    foundedYear: { type: Number, default: null },
     trust: { type: String, enum: TRUST_STATES, default: "unverified", index: true },
     parentOrgId: ref(MODELS.org, { default: null, index: true }),
   },
@@ -249,7 +272,7 @@ ApplicationSchema.index({ ownerId: 1, createdAt: -1 })
 ApplicationSchema.index({ listingId: 1, status: 1 })
 ApplicationSchema.index({ eventId: 1, status: 1 })
 
-/** An event page. capacity and registeredCount together are the seat counter that registration and the waitlist work on. */
+/** An event that hires paid crew. capacity is the most workers it needs; the slots of its staff roles must fit inside it. */
 export interface EventDoc extends Stamps {
   orgId: Id
   ownerId: Id
@@ -261,11 +284,7 @@ export interface EventDoc extends Stamps {
   startsAt: Date
   mode: EventMode
   category: string
-  // Total seats. The organizer can raise it at any time but never below registeredCount.
   capacity: number
-  // Seats taken right now. Changed only with atomic $inc updates (register, promote, cancel), never by read-then-write,
-  // so two requests at the same moment can never overbook the event.
-  registeredCount: number
   status: EventStatus
   staffRoles: {
     _id: Id
@@ -290,7 +309,6 @@ export const EventSchema = new Schema<EventDoc>(
     mode: { type: String, enum: EVENT_MODES, required: true },
     category: str({ required: true, index: true }),
     capacity: { type: Number, required: true },
-    registeredCount: { type: Number, default: 0 },
     status: { type: String, enum: EVENT_STATUSES, default: "draft", index: true },
     staffRoles: {
       type: [{ role: String, slots: Number, filled: { type: Number, default: 0 }, pay: String, deadline: Date }],
@@ -302,38 +320,6 @@ export const EventSchema = new Schema<EventDoc>(
 )
 // Public event list: published, upcoming, soonest first.
 EventSchema.index({ status: 1, startsAt: 1 })
-
-/**
- * One person's sign-up for one event. Guests need no account, so the person is identified by email.
- * Rows are never deleted on cancel: status becomes "cancelled" so the organizer keeps the history.
- * createdAt doubles as the waitlist position (oldest waitlisted row is promoted first).
- */
-export interface RegistrationDoc extends Stamps {
-  eventId: Id
-  name: string
-  email: string
-  userId?: Id
-  status: RegistrationStatus
-}
-export const RegistrationSchema = new Schema<RegistrationDoc>(
-  {
-    eventId: ref("Event", { required: true }),
-    name: str({ required: true }),
-    email: { type: String, required: true, lowercase: true, trim: true },
-    userId: ref("User", { index: true }),
-    status: { type: String, enum: REGISTRATION_STATUSES, default: "registered" },
-  },
-  { timestamps: true }
-)
-// One registration per email per event, so double-clicks and retries cannot register twice (also works for guests without userId).
-RegistrationSchema.index({ eventId: 1, email: 1 }, { unique: true })
-// Organizer roster: all rows of one event in sign-up order.
-RegistrationSchema.index({ eventId: 1, createdAt: 1 })
-// Waitlist promotion: "oldest waitlisted row of this event". Without status in the index Mongo would walk past
-// every registered row first (they are all older), which gets slow on big events.
-RegistrationSchema.index({ eventId: 1, status: 1, createdAt: 1 })
-// Member "My events": one email's rows, newest first.
-RegistrationSchema.index({ email: 1, createdAt: -1 })
 
 export interface SaveDoc extends Stamps {
   userId: Id

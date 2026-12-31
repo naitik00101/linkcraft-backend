@@ -15,6 +15,7 @@ import { Test } from "@nestjs/testing"
 import { Connection, Types } from "mongoose"
 import request from "supertest"
 
+import { markOnboarded } from "./onboard"
 import { AppModule } from "../src/app.module"
 import { setupApp } from "../src/app.setup"
 import { MailService } from "../src/modules/mail/mail.service"
@@ -44,6 +45,7 @@ describe("Company events org and invites (e2e)", () => {
     await request(server).post("/api/auth/verify-email").send({ email, otp: tokens.get(email) }).expect(200)
     const agent = request.agent(server)
     await agent.post("/api/auth/sign-in").send({ email, password: "Str0ng!Pass" }).expect(200)
+    await markOnboarded(app, email)
     return agent
   }
 
@@ -117,10 +119,20 @@ describe("Company events org and invites (e2e)", () => {
         mode: "on-site",
         category: "Meetup",
         capacity: 10,
+        staffRoles: [{ role: "Demo host", slots: 2, pay: "₹2,000" }],
       })
       .expect(201)
     const parent = { slug: companyOrg.slug, name: companyOrg.name }
     expect(event.body.data.org.parent).toEqual(parent)
+    await company.post(`/api/events/${event.body.data.id}/publish`).expect(403)
+    const pending = await company.get("/api/me/onboarding").expect(200)
+    expect(pending.body.data.roles).toContainEqual(expect.objectContaining({ role: "organizer", done: false }))
+    await company.post("/api/me/onboarding/complete").send({ role: "organizer" }).expect(400)
+    await company
+      .patch("/api/orgs/me")
+      .send({ kind: "organizer", category: "Meetup", size: "1-10", about: "Monthly maker meetups in Mumbai that hire paid crew." })
+      .expect(200)
+    await company.post("/api/me/onboarding/complete").send({ role: "organizer" }).expect(200)
     await company.post(`/api/events/${event.body.data.id}/publish`).expect(200)
 
     const detail = await request(server).get(`/api/events/${event.body.data.slug}`).expect(200)

@@ -94,7 +94,7 @@ export class EngagementController {
   /** Dashboard overview stats tailored to the user's current roles. */
   @Get("me/overview")
   overview(@CurrentUser() user: AuthenticatedUser) {
-    return this.engagement.overview(user.id, user.email, user.roles)
+    return this.engagement.overview(user.id, user.roles)
   }
 
   @Get("me/email-prefs")

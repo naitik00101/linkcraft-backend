@@ -9,7 +9,7 @@ import { CurrentUser } from "../../common/decorators/current-user.decorator"
 
 import { Public } from "../../common/decorators/public.decorator"
 
-import { Roles } from "../../common/decorators/roles.decorator"
+import { Roles, RequireOnboarded } from "../../common/decorators/roles.decorator"
 
 import { CloseListingBody, ListingBody, ListingQueryDto, UpdateListingBody } from "../domain/dto"
 
@@ -21,6 +21,7 @@ export class ListingsController {
   constructor(private readonly listings: ListingsService) {}
 
   /** Create a new job/gig listing; restricted to accounts with the 'company' role. */
+  @RequireOnboarded("company")
   @Roles("company")
   @Post("listings")
   create(@CurrentUser("id") userId: string, @Body() body: ListingBody) {

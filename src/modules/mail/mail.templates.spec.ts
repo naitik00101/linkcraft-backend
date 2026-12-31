@@ -3,7 +3,6 @@ import {
   applicationStatusEmail,
   escapeHtml,
   eventCancelledEmail,
-  eventRegistrationEmail,
   newMessageEmail,
   noticeEmail,
   orgVerificationEmail,
@@ -128,40 +127,9 @@ describe("mail templates", () => {
     expect(email.text).toContain("https://app.linkcraft.dev/dashboard/member/applications")
   })
 
-  it("renders distinct copy and badges for all 4 eventRegistrationEmail statuses", () => {
-    const statuses = ["registered", "waitlist", "promoted", "cancelled"] as const
-    const rendered = statuses.map((status) =>
-      eventRegistrationEmail({
-        attendeeName: `Guest ${XSS_PAYLOAD}`,
-        eventTitle: `Design Meetup ${XSS_PAYLOAD}`,
-        status,
-        startsAtText: `May 10, 2026, 10:00 AM UTC ${XSS_PAYLOAD}`,
-        locationText: `Studio Hall, Pune ${XSS_PAYLOAD}`,
-        link: "https://app.linkcraft.dev/events/design-meetup",
-      })
-    )
-
-    const subjects = new Set(rendered.map((item) => item.subject))
-    expect(subjects.size).toBe(4)
-
-    expect(rendered[0].html).toContain("Registered")
-    expect(rendered[1].html).toContain("Waitlisted")
-    expect(rendered[2].html).toContain("Spot Confirmed")
-    expect(rendered[3].html).toContain("Registration Cancelled")
-
-    for (const item of rendered) {
-      expect(item.html).not.toContain("<script>")
-      expect(item.html).toContain("https://app.linkcraft.dev/events/design-meetup")
-      expect(item.text).toContain("Design Meetup")
-      expect(item.text).toContain("May 10, 2026, 10:00 AM UTC")
-      expect(item.text).toContain("Studio Hall, Pune")
-      expect(item.text).toContain("https://app.linkcraft.dev/events/design-meetup")
-    }
-  })
-
   it("renders eventCancelledEmail with link, plain text, and escaping", () => {
     const email = eventCancelledEmail({
-      attendeeName: XSS_PAYLOAD,
+      crewName: XSS_PAYLOAD,
       eventTitle: `Cancelled Conf ${XSS_PAYLOAD}`,
       link: "https://app.linkcraft.dev/events/cancelled-conf",
     })
@@ -171,6 +139,7 @@ describe("mail templates", () => {
     expect(email.html).toContain("https://app.linkcraft.dev/events/cancelled-conf")
     expect(email.html).not.toContain("<script>")
     expect(email.text).toContain("Cancelled Conf")
+    expect(email.text).toContain("crew application")
     expect(email.text).toContain("https://app.linkcraft.dev/events/cancelled-conf")
   })
 

@@ -12,7 +12,7 @@ import type { AuthUser, LoginRole, UserRole } from "@linkcraft/contracts"
 
 import { User, UserDocument } from "./schemas/user.schema"
 
-export function accountState(user: User): Pick<AuthUser, "name" | "roles" | "lastRole" | "loginRole" | "hiddenRoles"> {
+export function accountState(user: User): Pick<AuthUser, "name" | "roles" | "lastRole" | "loginRole" | "hiddenRoles" | "onboardedRoles"> {
   const roles: UserRole[] = user.roles?.length ? user.roles : ["member"]
   return {
     name: user.name?.trim() || user.email?.split("@")[0] || "Member",
@@ -20,6 +20,7 @@ export function accountState(user: User): Pick<AuthUser, "name" | "roles" | "las
     lastRole: user.lastRole && roles.includes(user.lastRole) ? user.lastRole : null,
     loginRole: user.loginRole ?? "last",
     hiddenRoles: (user.hiddenRoles ?? []).filter((role) => roles.includes(role)),
+    onboardedRoles: (user.onboardedRoles ?? []).filter((role) => roles.includes(role)),
   }
 }
 
@@ -63,6 +64,12 @@ export class UsersRepository {
 
   findByIdWithSecrets(id: string): Promise<UserDocument | null> {
     return this.model.findById(id).select("+passwordHash").exec()
+  }
+
+  markOnboarded(id: string, role: UserRole): Promise<UserDocument | null> {
+    return this.model
+      .findOneAndUpdate({ _id: id, roles: role }, { $addToSet: { onboardedRoles: role } }, { new: true })
+      .exec()
   }
 
   create(input: CreateUserInput): Promise<UserDocument> {

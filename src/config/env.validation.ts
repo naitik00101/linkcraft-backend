@@ -53,6 +53,7 @@ const envFields = z.object({
   GOOGLE_CLIENT_ID: z.string().min(1),
   GOOGLE_CLIENT_SECRET: z.string().min(1),
   GOOGLE_CALLBACK_URL: z.string().url(),
+  ERROR_WEBHOOK_URL: optionalString.pipe(z.string().url().startsWith("https://").optional()),
 })
 
 export const envSchema = envFields

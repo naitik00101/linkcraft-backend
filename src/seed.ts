@@ -1,7 +1,7 @@
 /**
  * Demo data for local development: one account per role, companies, a company-hosted events org,
  * independent organizers, freelancers, listings, events, applications, messages, invites,
- * profile views, saves, notifications and registrations. Every count shown in the UI is backed by real rows.
+ * profile views, saves and notifications; events hire paid crew through staff applications. Every count shown in the UI is backed by real rows.
  * Refuses to run when users already exist.
  */
 
@@ -9,13 +9,15 @@ import { NestFactory } from "@nestjs/core"
 import { getModelToken } from "@nestjs/mongoose"
 import * as bcrypt from "bcryptjs"
 import { Model, Types } from "mongoose"
+import { isJobRole, isSignupRole, onboardingGaps } from "@linkcraft/contracts"
 import type {
+  OrgSize,
   ApplicationStatus,
+  EmploymentType,
   EventMode,
   EventStatus,
   ExperienceLevel,
   ListingType,
-  RegistrationStatus,
   UserRole,
   WorkMode,
 } from "@linkcraft/contracts"
@@ -26,6 +28,7 @@ import {
   ApplicationDoc,
   EventDoc,
   InviteDoc,
+  Lean,
   ListingDoc,
   MessageDoc,
   MODELS,
@@ -33,7 +36,6 @@ import {
   OrgDoc,
   ProfileDoc,
   ProfileVisitDoc,
-  RegistrationDoc,
   SaveDoc,
 } from "./modules/domain/models"
 import { User } from "./modules/users/schemas/user.schema"
@@ -149,15 +151,15 @@ const freelancers = [
   },
 ]
 
-const orgSpecs: (Pick<OrgDoc, "kind" | "name" | "about" | "city" | "category" | "trust"> & { owner: string; parent?: string })[] = [
-  { owner: "Riya Mehta", kind: "company", name: "Acme Studio", about: "Hiring, talent and events for your design and product studio in Bengaluru.", city: "Bengaluru", category: "Design", trust: "pending" },
-  { owner: "Riya Mehta", kind: "organizer", name: "Acme Meetups", parent: "Acme Studio", about: "Events organization inside Acme Studio hosting design systems talks and hands-on sessions.", city: "Bengaluru", category: "Meetup", trust: "verified" },
-  { owner: "Kunal Shah", kind: "organizer", name: "Pixel Events", about: "Design community meetups in Bengaluru.", city: "Bengaluru", category: "Meetup", trust: "verified" },
-  { owner: "Neha Joshi", kind: "organizer", name: "Orbit Events", about: "Founder nights and developer meetups across India.", city: "Bengaluru", category: "Meetup", trust: "verified" },
-  { owner: "Vikram Nair", kind: "company", name: "Northwind Labs", about: "Fintech software team building developer and customer tools in Bengaluru.", city: "Bengaluru", category: "Engineering", trust: "verified" },
-  { owner: "Sana Ali", kind: "company", name: "Kite Labs", about: "Design tooling studio focused on multi-brand design systems.", city: "Bengaluru", category: "Design", trust: "verified" },
-  { owner: "Rohan Verma", kind: "company", name: "Bloom Health", about: "Digital health platform making preventive care approachable.", city: "Remote", category: "Design", trust: "verified" },
-  { owner: "Ira Kulkarni", kind: "company", name: "DevCircle", about: "Developer community publishing open-source tooling and docs.", city: "Remote", category: "Engineering", trust: "verified" },
+const orgSpecs: (Pick<OrgDoc, "kind" | "name" | "about" | "city" | "category" | "trust" | "size"> & { owner: string; parent?: string })[] = [
+  { owner: "Riya Mehta", kind: "company", name: "Acme Studio", about: "Hiring, talent and events for your design and product studio in Bengaluru.", city: "Bengaluru", category: "Design", trust: "pending" , size: "11-50" as OrgSize},
+  { owner: "Riya Mehta", kind: "organizer", name: "Acme Meetups", parent: "Acme Studio", about: "Events organization inside Acme Studio hosting design systems talks and hands-on sessions.", city: "Bengaluru", category: "Meetup", trust: "verified" , size: "1-10" as OrgSize},
+  { owner: "Kunal Shah", kind: "organizer", name: "Pixel Events", about: "Design community meetups in Bengaluru, run by a small crew of volunteers and paid staff.", city: "Bengaluru", category: "Meetup", trust: "verified" , size: "1-10" as OrgSize},
+  { owner: "Neha Joshi", kind: "organizer", name: "Orbit Events", about: "Founder nights and developer meetups across India.", city: "Bengaluru", category: "Meetup", trust: "verified" , size: "11-50" as OrgSize},
+  { owner: "Vikram Nair", kind: "company", name: "Northwind Labs", about: "Fintech software team building developer and customer tools in Bengaluru.", city: "Bengaluru", category: "Engineering", trust: "verified" , size: "51-200" as OrgSize},
+  { owner: "Sana Ali", kind: "company", name: "Kite Labs", about: "Design tooling studio focused on multi-brand design systems.", city: "Bengaluru", category: "Design", trust: "verified" , size: "11-50" as OrgSize},
+  { owner: "Rohan Verma", kind: "company", name: "Bloom Health", about: "Digital health platform making preventive care approachable.", city: "Remote", category: "Design", trust: "verified" , size: "201-1000" as OrgSize},
+  { owner: "Ira Kulkarni", kind: "company", name: "DevCircle", about: "Developer community publishing open-source tooling and docs.", city: "Remote", category: "Engineering", trust: "verified" , size: "1-10" as OrgSize},
 ]
 
 const listingSpecs: {
@@ -204,63 +206,72 @@ const eventSpecs: {
   {
     org: "Pixel Events",
     title: "Design Meetup Bengaluru #12",
-    about: "Two short talks and a panel for designers and developers, then time to meet people. Open to everyone, students included.",
+    about: "A 200-person design meetup with two talks and a panel. Pixel Events is hiring paid crew to run check-in, set up the hall, host the stage and photograph the evening.",
     city: "Bengaluru",
     venue: "Indiranagar, Bengaluru",
     startsAt: ahead(9 * DAY),
     mode: "on-site",
     category: "Meetup",
-    capacity: 200,
+    capacity: 12,
     status: "published",
     staffRoles: [
-      { role: "Check-in volunteer", slots: 4, pay: "Volunteer", deadline: ahead(6 * DAY) },
-      { role: "Photographer", slots: 1, pay: "Paid · ₹3,000", deadline: ahead(6 * DAY) },
-      { role: "Stage host", slots: 1, pay: "Paid · ₹5,000", deadline: ahead(6 * DAY) },
+      { role: "Check-in staff", slots: 4, pay: "₹1,500 per shift", deadline: ahead(6 * DAY) },
+      { role: "Setup crew", slots: 6, pay: "₹1,200 per shift", deadline: ahead(6 * DAY) },
+      { role: "Photographer", slots: 1, pay: "₹3,000", deadline: ahead(6 * DAY) },
+      { role: "Stage host", slots: 1, pay: "₹5,000", deadline: ahead(6 * DAY) },
     ],
     schedule: [
-      { time: "5:00", what: "Doors open and check-in" },
-      { time: "5:30", what: "Design systems that scale, by Kite Labs" },
-      { time: "6:15", what: "Panel: hiring designers in 2027" },
-      { time: "7:00", what: "Meet people" },
+      { time: "15:00", what: "Crew arrives, hall setup" },
+      { time: "17:00", what: "Doors open, check-in desk live" },
+      { time: "17:30", what: "Talks and panel" },
+      { time: "20:00", what: "Teardown and crew wrap" },
     ],
   },
-  { org: "Pixel Events", title: "Portfolio Review Night", about: "Small-group portfolio feedback with senior designers in Koramangala.", city: "Bengaluru", venue: "Koramangala", startsAt: ahead(29 * DAY), mode: "on-site", category: "Workshop", capacity: 60, status: "draft", staffRoles: [{ role: "Table host", slots: 3, pay: "Volunteer" }], schedule: [{ time: "18:30", what: "Reviews start" }] },
-  { org: "Pixel Events", title: "UX Writing Workshop", about: "Microcopy and voice workshop for product teams.", city: "", venue: "Remote", startsAt: ago(6 * DAY), mode: "remote", category: "Workshop", capacity: 80, status: "cancelled" },
-  { org: "Pixel Events", title: "Design Meetup Bengaluru #11", about: "December community showcase and lightning talks.", city: "Bengaluru", venue: "Indiranagar", startsAt: ago(13 * DAY), mode: "on-site", category: "Meetup", capacity: 150, status: "published" },
+  { org: "Pixel Events", title: "Portfolio Review Night", about: "Small-group portfolio reviews in Koramangala. Looking for table hosts to run review tables and a desk team to manage arrivals.", city: "Bengaluru", venue: "Koramangala", startsAt: ahead(29 * DAY), mode: "on-site", category: "Workshop", capacity: 5, status: "draft", staffRoles: [{ role: "Table host", slots: 3, pay: "₹2,000" }, { role: "Registration desk", slots: 2, pay: "₹1,200" }], schedule: [{ time: "18:00", what: "Crew briefing" }, { time: "18:30", what: "Reviews start" }] },
+  { org: "Pixel Events", title: "UX Writing Workshop", about: "Remote microcopy workshop. Needed online moderators to run breakout rooms and the chat.", city: "", venue: "Remote", startsAt: ago(6 * DAY), mode: "remote", category: "Workshop", capacity: 2, status: "cancelled", staffRoles: [{ role: "Online moderator", slots: 2, pay: "₹2,500" }] },
+  { org: "Pixel Events", title: "Design Meetup Bengaluru #11", about: "December community showcase. Crew handled setup, check-in and photography.", city: "Bengaluru", venue: "Indiranagar", startsAt: ago(13 * DAY), mode: "on-site", category: "Meetup", capacity: 8, status: "published", staffRoles: [{ role: "Setup crew", slots: 6, pay: "₹1,200 per shift" }, { role: "Photographer", slots: 2, pay: "₹3,000" }] },
   {
     org: "Orbit Events",
     title: "Founders Night",
-    about: "An evening of founder demos, product teardowns, and networking.",
+    about: "Founder demos and networking for 100 guests. Orbit Events needs event staff, bartenders and an AV technician for the night.",
     city: "Bengaluru",
     venue: "HSR Layout",
     startsAt: ahead(8 * DAY),
     mode: "on-site",
     category: "Pitch night",
-    capacity: 100,
+    capacity: 10,
     status: "published",
-    staffRoles: [{ role: "Volunteer", slots: 4, pay: "Free entry" }],
+    staffRoles: [
+      { role: "Event staff", slots: 6, pay: "₹1,500 per shift", deadline: ahead(5 * DAY) },
+      { role: "Bartender", slots: 2, pay: "₹2,500", deadline: ahead(5 * DAY) },
+      { role: "AV technician", slots: 2, pay: "₹4,000", deadline: ahead(5 * DAY) },
+    ],
     schedule: [
-      { time: "19:00", what: "Doors and networking" },
-      { time: "19:30", what: "Founder demos" },
+      { time: "17:30", what: "Crew briefing and AV check" },
+      { time: "19:00", what: "Doors open" },
+      { time: "22:30", what: "Teardown" },
     ],
   },
-  { org: "Orbit Events", title: "React India Meetup", about: "Remote talks on React 19, Next.js App Router performance, and design systems.", city: "", venue: "Remote", startsAt: ahead(16 * DAY), mode: "remote", category: "Meetup", capacity: 300, status: "published" },
+  { org: "Orbit Events", title: "React India Meetup", about: "Remote React talks. Hiring a stream producer and chat moderators for the live broadcast.", city: "", venue: "Remote", startsAt: ahead(16 * DAY), mode: "remote", category: "Meetup", capacity: 3, status: "published", staffRoles: [{ role: "Stream producer", slots: 1, pay: "₹6,000" }, { role: "Chat moderator", slots: 2, pay: "₹2,000" }] },
   {
     org: "Acme Meetups",
     title: "Design Systems Night",
-    about: "Talks and live tokens walkthrough hosted by Acme Studio.",
+    about: "Talks and a live tokens walkthrough at Acme Studio. Paid hosts and setup crew wanted.",
     city: "Bengaluru",
     venue: "Acme Studio, Indiranagar",
     startsAt: ahead(21 * DAY),
     mode: "on-site",
     category: "Meetup",
-    capacity: 120,
+    capacity: 6,
     status: "published",
-    staffRoles: [{ role: "Event host", slots: 2, pay: "Free entry" }],
+    staffRoles: [
+      { role: "Event host", slots: 2, pay: "₹3,000", deadline: ahead(18 * DAY) },
+      { role: "Setup crew", slots: 4, pay: "₹1,200 per shift", deadline: ahead(18 * DAY) },
+    ],
     schedule: [
+      { time: "17:00", what: "Crew setup" },
       { time: "18:30", what: "Doors open" },
-      { time: "19:00", what: "Design systems at Acme Studio" },
-      { time: "20:30", what: "Networking" },
+      { time: "21:00", what: "Teardown" },
     ],
   },
 ]
@@ -275,7 +286,6 @@ async function seed(): Promise<void> {
   const events = app.get<Model<EventDoc>>(getModelToken(MODELS.event))
   const applications = app.get<Model<ApplicationDoc>>(getModelToken(MODELS.application))
   const messages = app.get<Model<MessageDoc>>(getModelToken(MODELS.message))
-  const registrations = app.get<Model<RegistrationDoc>>(getModelToken(MODELS.registration))
   const invites = app.get<Model<InviteDoc>>(getModelToken(MODELS.invite))
   const visits = app.get<Model<ProfileVisitDoc>>(getModelToken(MODELS.profileVisit))
   const saves = app.get<Model<SaveDoc>>(getModelToken(MODELS.save))
@@ -318,6 +328,10 @@ async function seed(): Promise<void> {
       rate: "Per project · Remote",
       yearsExperience: 7,
       skills: ["React", "TypeScript", "Design systems", "Figma", "Brand identity", "Next.js"],
+      jobRoles: ["Product Designer", "Frontend Developer", "Design Systems Designer"],
+      employmentTypes: ["freelance", "contract"] as EmploymentType[],
+      workModes: ["remote", "hybrid"] as WorkMode[],
+      noticePeriod: "immediate" as const,
       links: ["https://riyamehta.example"],
       isFreelancer: true,
       services: [
@@ -342,7 +356,12 @@ async function seed(): Promise<void> {
       category: "Design",
       city: "Bengaluru",
       availability: "Available now",
+      yearsExperience: 3,
       skills: ["Figma", "UX research", "Prototyping", "Design systems"],
+      jobRoles: ["UI Designer", "Product Designer", "UX Researcher"],
+      employmentTypes: ["full-time", "contract"] as EmploymentType[],
+      workModes: ["hybrid", "on-site"] as WorkMode[],
+      noticePeriod: "30-days" as const,
       isFreelancer: false,
       isPublic: false,
     },
@@ -364,6 +383,9 @@ async function seed(): Promise<void> {
     })),
   ].map((p) => ({ _id: new Types.ObjectId(), slug: makeSlug(p.name), ...p }))
   const profileByName = new Map(profileRows.map((p) => [p.name, p]))
+  for (const p of profileRows) {
+    if ("jobRoles" in p && !p.jobRoles.every(isJobRole)) throw new Error(`${p.name} has a job role outside the taxonomy`)
+  }
 
   const listingRows = listingSpecs.map(({ org: orgName, postedAgo, closeReason, ...l }) => ({
     _id: new Types.ObjectId(),
@@ -390,7 +412,6 @@ async function seed(): Promise<void> {
     slug: makeSlug(e.title),
     schedule,
     staffRoles: staffRoles.map((r) => ({ _id: new Types.ObjectId(), ...r, filled: 0 })),
-    registeredCount: 0,
   }))
   const eventByTitle = new Map(eventRows.map((e) => [e.title, e]))
   const event = (title: string) => eventByTitle.get(title)!
@@ -478,53 +499,32 @@ async function seed(): Promise<void> {
   apply("Kabir Rao", "Motion design collab", "rejected", 17 * DAY)
   apply("Zoya Khan", "Motion design collab", "rejected", 16 * DAY)
 
-  crew("Rahul Bose", "Design Meetup Bengaluru #12", "Check-in volunteer", "hired", 5 * DAY)
-  crew("Kavya Reddy", "Design Meetup Bengaluru #12", "Check-in volunteer", "hired", 4 * DAY)
-  crew("Nisha Rao", "Design Meetup Bengaluru #12", "Check-in volunteer", "applied", 4 * HOUR, "Volunteered at Meetup #11 check-in desk too.")
-  crew("Farhan Ali", "Design Meetup Bengaluru #12", "Check-in volunteer", "applied", 8 * HOUR)
-  crew("Tara Menon", "Design Meetup Bengaluru #12", "Check-in volunteer", "applied", 12 * HOUR)
+  crew("Rahul Bose", "Design Meetup Bengaluru #12", "Check-in staff", "hired", 5 * DAY)
+  crew("Kavya Reddy", "Design Meetup Bengaluru #12", "Check-in staff", "hired", 4 * DAY)
+  crew("Nisha Rao", "Design Meetup Bengaluru #12", "Check-in staff", "applied", 4 * HOUR, "Ran the check-in desk at Meetup #11 too.")
+  crew("Farhan Ali", "Design Meetup Bengaluru #12", "Check-in staff", "applied", 8 * HOUR)
+  crew("Tara Menon", "Design Meetup Bengaluru #12", "Check-in staff", "shortlisted", 12 * HOUR)
+  crew("Aarav Sharma", "Design Meetup Bengaluru #12", "Setup crew", "hired", 3 * DAY)
+  crew("Pooja Nair", "Design Meetup Bengaluru #12", "Setup crew", "hired", 3 * DAY)
+  crew("Siddharth Jain", "Design Meetup Bengaluru #12", "Setup crew", "applied", 9 * HOUR)
+  crew("Omar Sheikh", "Design Meetup Bengaluru #12", "Setup crew", "applied", 7 * HOUR)
   crew("Ishaan Gupta", "Design Meetup Bengaluru #12", "Photographer", "applied", 6 * HOUR)
-  crew("Omar Sheikh", "Design Meetup Bengaluru #12", "Photographer", "applied", 10 * HOUR)
+  crew("Dev Patel", "Design Meetup Bengaluru #12", "Photographer", "shortlisted", DAY, "Shot three community meetups this year, portfolio linked on my profile.")
   crew("Leela Das", "Design Meetup Bengaluru #12", "Stage host", "hired", 6 * DAY)
-  crew("Siddharth Jain", "Founders Night", "Volunteer", "hired", 3 * DAY)
+  crew("Siddharth Jain", "Founders Night", "Event staff", "hired", 3 * DAY)
+  crew("Tara Menon", "Founders Night", "Event staff", "shortlisted", 2 * DAY)
+  crew("Pooja Nair", "Founders Night", "Event staff", "applied", 10 * HOUR)
+  crew("Kabir Rao", "Founders Night", "AV technician", "applied", 5 * HOUR, "Handled sound and projectors for college fests.")
+  crew("Farhan Ali", "Design Systems Night", "Setup crew", "applied", DAY)
+  crew("Ishaan Gupta", "Design Systems Night", "Setup crew", "shortlisted", 2 * DAY)
+  crew("Ananya Desai", "React India Meetup", "Chat moderator", "applied", 20 * HOUR)
+  crew("Rahul Bose", "Design Meetup Bengaluru #11", "Setup crew", "hired", 20 * DAY)
+  crew("Kavya Reddy", "Design Meetup Bengaluru #11", "Setup crew", "hired", 20 * DAY)
+  crew("Zoya Khan", "Design Meetup Bengaluru #11", "Photographer", "hired", 19 * DAY)
 
-  const regRows: { eventId: Types.ObjectId; name: string; email: string; userId?: Types.ObjectId; status: RegistrationStatus; createdAt: Date }[] = []
-  const account = (title: string, who: string, status: RegistrationStatus, at: number) => {
-    const u = user(who)
-    regRows.push({ eventId: event(title)._id, name: u.name, email: u.email, userId: u._id, status, createdAt: ago(at) })
-  }
-  const guests = (title: string, count: number, status: RegistrationStatus, from: number) => {
-    const e = event(title)
-    for (let i = 0; i < count; i++) {
-      regRows.push({
-        eventId: e._id,
-        name: `Guest ${i + 1}`,
-        email: `${e.slug}-${status}-${i + 1}@guest.linkcraft.dev`,
-        status,
-        createdAt: ago(from - i * 60_000),
-      })
-    }
-  }
-  account("Design Meetup Bengaluru #12", "Riya Mehta", "registered", 2 * DAY)
-  account("Design Meetup Bengaluru #12", "Vikram Nair", "registered", 3 * DAY)
-  guests("Design Meetup Bengaluru #12", 198, "registered", 8 * DAY)
-  regRows.push({ eventId: event("Design Meetup Bengaluru #12")._id, name: "Arjun K.", email: "arjun.k@example.com", status: "waitlist", createdAt: ago(3 * HOUR) })
-  regRows.push({ eventId: event("Design Meetup Bengaluru #12")._id, name: "Priya M.", email: "priya.m@example.com", status: "waitlist", createdAt: ago(2 * HOUR) })
-  account("Design Meetup Bengaluru #12", "Nisha Rao", "waitlist", HOUR)
-  guests("Design Meetup Bengaluru #12", 11, "waitlist", 50 * 60_000)
-  regRows.push({ eventId: event("Design Meetup Bengaluru #12")._id, name: "Rohan Verma", email: "bloom@linkcraft.dev", userId: user("Rohan Verma")._id, status: "cancelled", createdAt: ago(5 * DAY) })
-  account("Founders Night", "Nisha Rao", "registered", 2 * DAY)
-  guests("Founders Night", 57, "registered", 6 * DAY)
-  account("React India Meetup", "Riya Mehta", "registered", DAY)
-  guests("React India Meetup", 141, "registered", 7 * DAY)
-  guests("Design Meetup Bengaluru #11", 150, "registered", 30 * DAY)
-  guests("Design Systems Night", 64, "registered", 5 * DAY)
-
-  const seatsTaken = new Map<string, number>()
-  for (const r of regRows) if (r.status === "registered") seatsTaken.set(String(r.eventId), (seatsTaken.get(String(r.eventId)) ?? 0) + 1)
   for (const e of eventRows) {
-    e.registeredCount = seatsTaken.get(String(e._id)) ?? 0
-    if (e.registeredCount > e.capacity) throw new Error(`${e.title} is overbooked`)
+    const slots = e.staffRoles.reduce((sum, r) => sum + r.slots, 0)
+    if (!e.staffRoles.length || slots > e.capacity) throw new Error(`${e.title} roles do not fit its capacity`)
     if (e.staffRoles.some((r) => r.filled > r.slots)) throw new Error(`${e.title} has more crew than slots`)
   }
 
@@ -574,22 +574,34 @@ async function seed(): Promise<void> {
   const notificationRows = [
     { userId: user("Nisha Rao")._id, text: "Your application for Senior Product Designer was Shortlisted", link: "/dashboard/member/applications" },
     { userId: user("Nisha Rao")._id, text: "New message from Sana Ali", link: "/dashboard/member/messages" },
-    { userId: user("Nisha Rao")._id, text: "You joined the waitlist for Design Meetup Bengaluru #12", link: "/dashboard/member/events", readAt: ago(HOUR) },
+    { userId: user("Nisha Rao")._id, text: "Your application for Check-in staff at Design Meetup Bengaluru #12 was received", link: "/dashboard/member/crew", readAt: ago(HOUR) },
     { userId: user("Riya Mehta")._id, text: "Kite Labs invited you to apply: Marketing site refresh", link: `/opportunities/${listing("Marketing site refresh")._id}` },
     { userId: user("Riya Mehta")._id, text: "New message from Vikram Nair", link: "/dashboard/freelancer/messages" },
     { userId: user("Riya Mehta")._id, text: "New message from Aarav Sharma", link: "/dashboard/company/messages" },
     { userId: user("Riya Mehta")._id, text: "Dev Patel applied to Brand illustration for launch", link: "/dashboard/company/applications" },
-    { userId: user("Kunal Shah")._id, text: "Nisha Rao applied for Check-in volunteer at Design Meetup Bengaluru #12", link: "/dashboard/organizer/staff" },
+    { userId: user("Kunal Shah")._id, text: "Nisha Rao applied for Check-in staff at Design Meetup Bengaluru #12", link: "/dashboard/organizer/staff" },
     { userId: user("Meera Iyer")._id, text: "Acme Studio invited you to apply: Brand illustration for launch", link: `/opportunities/${listing("Brand illustration for launch")._id}` },
   ]
 
-  await users.insertMany(userRows)
+  const profileByUser = new Map(profileRows.map((p) => [String(p.userId), p as unknown as Lean<ProfileDoc>]))
+  const orgByOwner = new Map(orgRows.map((o) => [`${o.ownerId}:${o.kind}`, o as unknown as Lean<OrgDoc>]))
+  const seededUsers = userRows.map((u) => ({
+    ...u,
+    onboardedRoles: u.roles
+      .filter(isSignupRole)
+      .filter((role) => !onboardingGaps(role, profileByUser.get(String(u._id)) ?? null, orgByOwner.get(`${u._id}:${role}`)).length),
+  }))
+  for (const u of seededUsers) {
+    const demo = ["member@linkcraft.dev", "company@linkcraft.dev", "organizer@linkcraft.dev", "meera@linkcraft.dev"].includes(u.email)
+    const pending = u.roles.filter(isSignupRole).filter((role) => !u.onboardedRoles.includes(role))
+    if (demo && pending.length) throw new Error(`${u.email} does not pass onboarding for ${pending.join(", ")}`)
+  }
+  await users.insertMany(seededUsers)
   await orgs.insertMany(orgRows)
   await profiles.insertMany(profileRows)
   await listings.insertMany(listingRows.map(({ orgName: _o, ...l }) => l))
   await events.insertMany(eventRows.map(({ orgName: _o, ...e }) => e))
   await applications.insertMany(appRows)
-  await registrations.insertMany(regRows)
   await messages.insertMany(msgRows)
   await invites.insertMany(inviteRows)
   await visits.insertMany(visitRows)

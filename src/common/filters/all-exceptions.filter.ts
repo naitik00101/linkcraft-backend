@@ -11,13 +11,19 @@ import {
   HttpStatus,
   Logger,
 } from "@nestjs/common"
+import { ConfigService } from "@nestjs/config"
 import type { Request, Response } from "express"
 import { ZodValidationException } from "nestjs-zod"
 import type { ApiErrorResponse, ApiFieldError } from "@linkcraft/contracts"
 
+import type { Env } from "../../config/env.validation"
+import { requestContext } from "../context/request-context"
+
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name)
+
+  constructor(private readonly config: ConfigService<Env, true>) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp()
@@ -47,6 +53,35 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
 
     response.status(status).json(body)
+
+    if (status >= HttpStatus.INTERNAL_SERVER_ERROR) this.alert(exception, status, request, body.timestamp)
+  }
+
+  private alert(exception: unknown, status: number, request: Request, timestamp: string): void {
+    const url = this.config.get("ERROR_WEBHOOK_URL", { infer: true })
+    if (!url) return
+    const production = this.config.get("NODE_ENV", { infer: true }) === "production"
+    const store = requestContext.getStore()
+    const summary = {
+      status,
+      message: exception instanceof Error ? (production ? exception.name : exception.message) : "Internal server error",
+      method: request.method,
+      path: request.path,
+      requestId: store?.requestId,
+      userId: store?.userId,
+      timestamp,
+      stack: production || !(exception instanceof Error) ? undefined : exception.stack,
+    }
+    try {
+      fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(summary),
+        signal: AbortSignal.timeout(3000),
+      }).catch(() => this.logger.warn("Error webhook delivery failed"))
+    } catch {
+      this.logger.warn("Error webhook delivery failed")
+    }
   }
 
   /** Body-parser errors (too big, bad JSON) are not HttpExceptions but carry a 4xx status; keep it instead of a fake 500. */

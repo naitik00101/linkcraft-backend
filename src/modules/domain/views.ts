@@ -59,6 +59,8 @@ export const orgView = (o: Lean<OrgDoc>, parents: OrgMap): OrgView => {
     website: o.website,
     city: o.city,
     category: o.category,
+    size: o.size ?? "",
+    foundedYear: o.foundedYear ?? null,
     parent: parent && { id: String(o.parentOrgId), ...parent },
   }
 }
@@ -96,7 +98,6 @@ export const eventView = (e: Lean<EventDoc>, org: Lean<OrgDoc>, parents: OrgMap)
   mode: e.mode,
   category: e.category,
   capacity: e.capacity,
-  registeredCount: e.registeredCount,
   status: e.status,
   staffRoles: e.staffRoles.map((r) => ({
     id: String(r._id),
@@ -122,6 +123,11 @@ export const profileView = (p: Lean<ProfileDoc>): ProfileView => ({
   rate: p.rate,
   yearsExperience: p.yearsExperience,
   skills: p.skills,
+  jobRoles: p.jobRoles ?? [],
+  employmentTypes: p.employmentTypes ?? [],
+  workModes: p.workModes ?? [],
+  noticePeriod: p.noticePeriod ?? "",
+  languages: p.languages ?? [],
   links: p.links,
   services: p.services.map(({ title, price, time }) => ({ title, price, time })),
   projects: p.projects.map(({ title, desc, image }) => ({ title, desc, image: image ?? "" })),
@@ -149,6 +155,8 @@ export function completeness(p: Lean<ProfileDoc>): number {
 export const myProfileView = (p: Lean<ProfileDoc>): MyProfileView => ({
   ...profileView(p),
   completeness: completeness(p),
+  phone: p.phone ?? "",
+  expectedPay: p.expectedPay ?? "",
 })
 
 /** Public freelancer slugs of the given users in one query; users without a public freelancer profile are left out. */

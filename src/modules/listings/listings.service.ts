@@ -16,7 +16,7 @@ import { ApplicationDoc, Lean, ListingDoc, MODELS, OrgDoc } from "../domain/mode
 import { listingView, loadOrgs } from "../domain/views"
 
 import { mustBeAllowed, mustBeFree, mustExist } from "../../common/errors/rules"
-import type { CloseListingDto, ListingBodyDto, ListingQuery, ListingView, Paged, UpdateListingDto } from "@linkcraft/contracts"
+import { jobRoleCategories, type CloseListingDto, type ListingBodyDto, type ListingQuery, type ListingView, type Paged, type UpdateListingDto } from "@linkcraft/contracts"
 
 
 @Injectable()
@@ -70,10 +70,15 @@ export class ListingsService {
     if (query.category) filter.category = { $in: query.category }
     if (query.city) filter.city = searchRegex(query.city)
     if (query.orgId && Types.ObjectId.isValid(query.orgId)) filter.orgId = query.orgId
+    const and: Record<string, unknown>[] = []
     if (query.q) {
       const rx = searchRegex(query.q)
-      filter.$or = [{ title: rx }, { description: rx }, { category: rx }]
+      and.push({ $or: [{ title: rx }, { description: rx }, { category: rx }] })
     }
+    if (query.roles) {
+      and.push({ $or: [{ title: { $in: query.roles.map(searchRegex) } }, { category: { $in: jobRoleCategories(query.roles) } }] })
+    }
+    if (and.length) filter.$and = and
     const { skip, limit } = pageWindow(query.page)
     const [rows, total] = await Promise.all([
       this.model.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean<Lean<ListingDoc>[]>(),

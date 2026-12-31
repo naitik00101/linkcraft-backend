@@ -19,6 +19,12 @@ export const UserRoleSchema = z.enum(USER_ROLES)
 export type SignupRole = z.infer<typeof SignupRoleSchema>
 export type UserRole = z.infer<typeof UserRoleSchema>
 
+export const isSignupRole = (role: UserRole): role is SignupRole => role !== "admin"
+
+export function pendingOnboarding(user: { roles: readonly UserRole[]; onboardedRoles?: readonly UserRole[] }): SignupRole[] {
+  return user.roles.filter(isSignupRole).filter((role) => !user.onboardedRoles?.includes(role))
+}
+
 export const LOGIN_ROLE_CHOICES = ["last", ...SIGNUP_ROLES] as const
 export const LoginRoleSchema = z.enum(LOGIN_ROLE_CHOICES)
 export type LoginRole = z.infer<typeof LoginRoleSchema>

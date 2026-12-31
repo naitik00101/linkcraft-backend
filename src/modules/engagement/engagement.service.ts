@@ -27,7 +27,6 @@ import {
   MessageDoc,
   MODELS,
   ProfileDoc,
-  RegistrationDoc,
   SaveDoc,
 } from "../domain/models"
 
@@ -45,7 +44,6 @@ export class EngagementService {
     @InjectModel(MODELS.listing) private readonly listings: Model<ListingDoc>,
     @InjectModel(MODELS.event) private readonly events: Model<EventDoc>,
     @InjectModel(MODELS.profile) private readonly profiles: Model<ProfileDoc>,
-    @InjectModel(MODELS.registration) private readonly registrations: Model<RegistrationDoc>,
     private readonly notifications: NotificationsService
   ) {}
 
@@ -209,8 +207,8 @@ export class EngagementService {
   }
 
   /** Counters for the dashboard stat tiles, fetched in parallel. */
-  async overview(userId: string, email: string, roles: UserRole[]): Promise<OverviewResponse> {
-    const [unread, saved, sent, shortlisted, received, listings, events, registrations] = await Promise.all([
+  async overview(userId: string, roles: UserRole[]): Promise<OverviewResponse> {
+    const [unread, saved, sent, shortlisted, received, listings, events, crew] = await Promise.all([
       this.notifications.unreadCount(userId),
       this.saves.countDocuments({ userId }),
       this.applications.countDocuments({ applicantId: userId }),
@@ -220,8 +218,8 @@ export class EngagementService {
         : 0,
       this.listings.countDocuments({ ownerId: userId, status: "open" }),
       this.events.countDocuments({ ownerId: userId, status: "published" }),
-      this.registrations.countDocuments({ email }),
+      this.applications.countDocuments({ applicantId: userId, kind: "staff", status: { $nin: ["rejected", "withdrawn"] } }),
     ])
-    return { counts: { unread, saved, sent, shortlisted, received, listings, events, registrations } }
+    return { counts: { unread, saved, sent, shortlisted, received, listings, events, crew } }
   }
 }

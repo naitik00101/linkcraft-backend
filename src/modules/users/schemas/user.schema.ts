@@ -41,6 +41,9 @@ export class User {
   @Prop({ type: [String], enum: SIGNUP_ROLES, default: [] })
   hiddenRoles!: UserRole[]
 
+  @Prop({ type: [String], enum: SIGNUP_ROLES, default: [] })
+  onboardedRoles!: UserRole[]
+
   @Prop({ default: false })
   isEmailVerified!: boolean
 

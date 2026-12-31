@@ -15,6 +15,7 @@ import { Test } from "@nestjs/testing"
 import { Connection } from "mongoose"
 import request from "supertest"
 
+import { markOnboarded } from "./onboard"
 import { AppModule } from "../src/app.module"
 import { setupApp } from "../src/app.setup"
 import { AdminController } from "../src/modules/admin/admin.controller"
@@ -52,6 +53,7 @@ describe("Production rules (e2e)", () => {
     await request(server).post("/api/auth/verify-email").send({ email, otp: otps.get(email) }).expect(200)
     const agent = request.agent(server)
     await agent.post("/api/auth/sign-in").send({ email, password: "Str0ng!Pass" }).expect(200)
+    await markOnboarded(app, email)
     return agent
   }
 
@@ -104,8 +106,9 @@ describe("Production rules (e2e)", () => {
     expect(statuses(closes)).toEqual([200, 409])
   })
 
-  it("parallel publish and cancel change the event status once and email attendees once", async () => {
+  it("parallel publish and cancel change the event status once and email crew applicants once", async () => {
     const organizer = await account("Ola Organizer", ["organizer"])
+    const crew = await account("Cy Crew", ["member"])
     await organizer.post("/api/orgs/me").send({ kind: "organizer", name: "Rules Events" }).expect(201)
     const event = await organizer
       .post("/api/events")
@@ -116,6 +119,7 @@ describe("Production rules (e2e)", () => {
         mode: "remote",
         category: "Tech",
         capacity: 5,
+        staffRoles: [{ role: "Chat moderator", slots: 2, pay: "₹2,000" }],
       })
       .expect(201)
     const id = event.body.data.id
@@ -123,37 +127,18 @@ describe("Production rules (e2e)", () => {
     const publishes = await Promise.all([1, 2].map(() => organizer.post(`/api/events/${id}/publish`)))
     expect(statuses(publishes)).toEqual([200, 409])
 
-    await request(server).post(`/api/events/${id}/registrations`).send({ name: "Guest", email: "guest@x.com" }).expect(201)
+    await crew.post(`/api/events/${id}/roles/${event.body.data.staffRoles[0].id}/applications`).send({}).expect(201)
 
     const cancels = await Promise.all([1, 2].map(() => organizer.post(`/api/events/${id}/cancel`)))
     expect(statuses(cancels)).toEqual([200, 409])
     await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(cancelledEmails.filter((e) => e === "guest@x.com")).toHaveLength(1)
+    expect(cancelledEmails.filter((e) => e === "cycrew@example.com")).toHaveLength(1)
   })
 
   it("rejects a malformed id on unsave with 404 instead of a 500", async () => {
     const member = await account("Una Unsave", ["member"])
     await member.delete("/api/saves").query({ targetType: "listing", targetId: "z".repeat(24) }).expect(404)
   })
-  async function publishedEvent(name: string, capacity: number): Promise<{ organizer: Agent; id: string }> {
-    const organizer = await account(name, ["organizer"])
-    await organizer.post("/api/orgs/me").send({ kind: "organizer", name: `${name} Events` }).expect(201)
-    const event = await organizer
-      .post("/api/events")
-      .send({
-        title: `${name} Night`,
-        about: "Talks",
-        startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
-        mode: "remote",
-        category: "Tech",
-        capacity,
-      })
-      .expect(201)
-    const id = event.body.data.id
-    await organizer.post(`/api/events/${id}/publish`).expect(200)
-    return { organizer, id }
-  }
-
   it("applications carry the public freelancer slug, or null when the profile is not public", async () => {
     const company = await account("Sam Slugco", ["company"])
     const freelancer = await account("Fay Freelance", ["freelancer"])
@@ -175,39 +160,35 @@ describe("Production rules (e2e)", () => {
     expect(slugs.get("Max Private")).toBeNull()
   })
 
-  it("waitlisted registrations report their place in the queue", async () => {
-    const { organizer, id } = await publishedEvent("Wanda Waitlist", 1)
-    const first = await request(server).post(`/api/events/${id}/registrations`).send({ name: "A", email: "wa@x.com" }).expect(201)
-    const second = await request(server).post(`/api/events/${id}/registrations`).send({ name: "B", email: "wb@x.com" }).expect(201)
-    const third = await request(server).post(`/api/events/${id}/registrations`).send({ name: "C", email: "wc@x.com" }).expect(201)
-    expect(first.body.data).toMatchObject({ status: "registered", waitlistPosition: null })
-    expect(second.body.data).toMatchObject({ status: "waitlist", waitlistPosition: 1 })
-    expect(third.body.data).toMatchObject({ status: "waitlist", waitlistPosition: 2 })
+  it("parallel duplicate crew applies give one success, and a filled role closes to new applicants", async () => {
+    const organizer = await account("Fran Fill", ["organizer"])
+    const crew = await account("Gus Grip", ["member"])
+    const late = await account("Lou Late", ["member"])
+    await organizer.post("/api/orgs/me").send({ kind: "organizer", name: "Fill Events" }).expect(201)
+    const event = await organizer
+      .post("/api/events")
+      .send({
+        title: "Fill Night",
+        about: "Talks",
+        startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+        mode: "on-site",
+        category: "Tech",
+        capacity: 1,
+        staffRoles: [{ role: "AV technician", slots: 1, pay: "₹4,000" }],
+      })
+      .expect(201)
+    const id = event.body.data.id
+    const roleId = event.body.data.staffRoles[0].id
+    await organizer.post(`/api/events/${id}/publish`).expect(200)
 
-    await organizer.post(`/api/events/${id}/registrations/${first.body.data.id}/cancel`).expect(200)
-    const roster = await organizer.get(`/api/events/${id}/registrations`).expect(200)
-    const byEmail = new Map(roster.body.data.map((r: { email: string }) => [r.email, r]))
-    expect(byEmail.get("wb@x.com")).toMatchObject({ status: "registered", waitlistPosition: null })
-    expect(byEmail.get("wc@x.com")).toMatchObject({ status: "waitlist", waitlistPosition: 1 })
-
-    await organizer.patch(`/api/events/${id}`).send({ capacity: 3 }).expect(200)
-    const raised = await organizer.get(`/api/events/${id}/registrations`).expect(200)
-    expect(raised.body.data.filter((r: { status: string }) => r.status === "registered")).toHaveLength(2)
-  })
-
-  it("a cancelled registration can register again, once", async () => {
-    const { organizer, id } = await publishedEvent("Rene Rejoin", 5)
-    const first = await request(server).post(`/api/events/${id}/registrations`).send({ name: "Back", email: "back@x.com" }).expect(201)
-    await organizer.post(`/api/events/${id}/registrations/${first.body.data.id}/cancel`).expect(200)
-
-    const again = await Promise.all(
-      [1, 2].map(() => request(server).post(`/api/events/${id}/registrations`).send({ name: "Back Again", email: "back@x.com" }))
-    )
-    expect(statuses(again)).toEqual([201, 409])
-    const roster = await organizer.get(`/api/events/${id}/registrations`).expect(200)
-    expect(roster.body.data).toEqual([expect.objectContaining({ id: first.body.data.id, name: "Back Again", status: "registered" })])
+    const applies = await Promise.all([1, 2].map(() => crew.post(`/api/events/${id}/roles/${roleId}/applications`).send({})))
+    expect(statuses(applies)).toEqual([201, 409])
+    const applicationId = applies.find((r) => r.status === 201)!.body.data.id
+    await organizer.patch(`/api/applications/${applicationId}/status`).send({ status: "hired" }).expect(200)
+    await late.post(`/api/events/${id}/roles/${roleId}/applications`).send({}).expect(409)
     const detail = await organizer.get("/api/me/events").expect(200)
-    expect(detail.body.data[0].registeredCount).toBe(1)
+    expect(detail.body.data[0]).toMatchObject({ capacity: 1 })
+    expect(detail.body.data[0].staffRoles[0].filled).toBe(1)
   })
 
   it("admin removal sticks, verified orgs lose the badge on identity edits, saves skip hidden targets, links must be http(s)", async () => {

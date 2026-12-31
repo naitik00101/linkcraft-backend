@@ -15,7 +15,6 @@ import {
   applicationReceivedEmail,
   applicationStatusEmail,
   eventCancelledEmail,
-  eventRegistrationEmail,
   newMessageEmail,
   noticeEmail,
   orgVerificationEmail,
@@ -120,39 +119,14 @@ export class MailService {
     )
   }
 
-  sendEventRegistrationEmail(
-    email: string,
-    attendeeName: string,
-    eventTitle: string,
-    status: "registered" | "waitlist" | "promoted" | "cancelled",
-    slug: string,
-    startsAt?: Date,
-    location?: string
-  ): Promise<void> {
-    const link = this.url(`/events/${encodeURIComponent(slug)}`)
-    const startsAtText = startsAt ? this.formatDate(startsAt) : undefined
-    return this.send(
-      email,
-      eventRegistrationEmail({
-        attendeeName,
-        eventTitle,
-        status,
-        startsAtText,
-        locationText: location?.trim() || undefined,
-        link,
-      }),
-      link
-    )
-  }
-
   sendEventCancelledEmail(
     email: string,
-    attendeeName: string,
+    crewName: string,
     eventTitle: string,
     slug: string
   ): Promise<void> {
     const link = this.url(`/events/${encodeURIComponent(slug)}`)
-    return this.send(email, eventCancelledEmail({ attendeeName, eventTitle, link }), link)
+    return this.send(email, eventCancelledEmail({ crewName, eventTitle, link }), link)
   }
 
   sendOrgVerificationEmail(
@@ -216,14 +190,6 @@ export class MailService {
     if (/^https?:\/\//i.test(path)) return path
     const normalized = path.startsWith("/") ? path : `/${path}`
     return `${this.frontendUrl}${normalized}`
-  }
-
-  private formatDate(date: Date): string {
-    return `${new Intl.DateTimeFormat("en-US", {
-      dateStyle: "medium",
-      timeStyle: "short",
-      timeZone: "UTC",
-    }).format(date)} UTC`
   }
 
   private async send(

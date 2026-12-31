@@ -15,6 +15,7 @@ import { Test } from "@nestjs/testing"
 import { Connection, Model } from "mongoose"
 import request from "supertest"
 
+import { markOnboarded } from "./onboard"
 import { AppModule } from "../src/app.module"
 import { setupApp } from "../src/app.setup"
 import { EmailThrottleDoc, MODELS } from "../src/modules/domain/models"
@@ -52,9 +53,6 @@ const mailStub = {
   sendProjectInviteEmail: async (to: string, _recipient: string, org: string, title: string) => {
     sentEmails.push({ kind: "invite", to, detail: `${org}:${title}` })
   },
-  sendEventRegistrationEmail: async (to: string, _name: string, title: string, status: string) => {
-    sentEmails.push({ kind: "event-registration", to, detail: `${title}:${status}` })
-  },
   sendEventCancelledEmail: async (to: string, _name: string, title: string) => {
     sentEmails.push({ kind: "event-cancelled", to, detail: title })
   },
@@ -77,6 +75,7 @@ describe("Email prefs, invites, events, and message throttle (e2e)", () => {
     await request(server).post("/api/auth/verify-email").send({ email, otp: otpByEmail.get(email) }).expect(200)
     const agent = request.agent(server)
     await agent.post("/api/auth/sign-in").send({ email, password: "Str0ng!Pass" }).expect(200)
+    await markOnboarded(app, email)
     const me = await agent.get("/api/auth/me").expect(200)
     return { agent, id: me.body.data.id, email }
   }
@@ -230,8 +229,9 @@ describe("Email prefs, invites, events, and message throttle (e2e)", () => {
       .expect(201)
     expect(sentEmails.filter((e) => e.to === freelancer.email && e.kind === "invite")).toHaveLength(1)
 
-    // Event preferences: organizer cancels event while one attendee opted out and one opted in.
+    // Event preferences: organizer cancels an event while one crew applicant opted out of event emails and one opted in.
     const organizer = await account("Omar Events", "organizer")
+    const crewMember = await account("Gia Crew", "member")
     await organizer.agent.post("/api/orgs/me").send({ kind: "organizer", name: "Omar Events" }).expect(201)
     const event = await organizer.agent
       .post("/api/events")
@@ -241,32 +241,22 @@ describe("Email prefs, invites, events, and message throttle (e2e)", () => {
         startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
         mode: "on-site",
         category: "Meetup",
-        capacity: 5,
+        capacity: 2,
+        staffRoles: [{ role: "Setup crew", slots: 2, pay: "₹1,200" }],
       })
       .expect(201)
-    await organizer.agent.post(`/api/events/${event.body.data.id}/publish`).expect(200)
+    const eventId = event.body.data.id
+    const roleId = event.body.data.staffRoles[0].id
+    await organizer.agent.post(`/api/events/${eventId}/publish`).expect(200)
 
     await freelancer.agent.patch("/api/me/email-prefs").send({ events: false }).expect(200)
-    sentEmails.length = 0
-
-    await request(server)
-      .post(`/api/events/${event.body.data.id}/registrations`)
-      .send({ name: "Zara", email: freelancer.email })
-      .expect(201)
-    await request(server)
-      .post(`/api/events/${event.body.data.id}/registrations`)
-      .send({ name: "Guest", email: "guest-event@example.com" })
-      .expect(201)
-
-    // Wait a tick for void promise chains in EventsService.
-    await new Promise((r) => setTimeout(r, 80))
-    expect(sentEmails.filter((e) => e.to === freelancer.email && e.kind === "event-registration")).toHaveLength(0)
-    expect(sentEmails.filter((e) => e.to === "guest-event@example.com" && e.kind === "event-registration")).toHaveLength(1)
+    await freelancer.agent.post(`/api/events/${eventId}/roles/${roleId}/applications`).send({ note: "Can do setup" }).expect(201)
+    await crewMember.agent.post(`/api/events/${eventId}/roles/${roleId}/applications`).send({ note: "Available all day" }).expect(201)
 
     sentEmails.length = 0
-    await organizer.agent.post(`/api/events/${event.body.data.id}/cancel`).expect(200)
+    await organizer.agent.post(`/api/events/${eventId}/cancel`).expect(200)
     await new Promise((r) => setTimeout(r, 80))
     expect(sentEmails.filter((e) => e.to === freelancer.email && e.kind === "event-cancelled")).toHaveLength(0)
-    expect(sentEmails.filter((e) => e.to === "guest-event@example.com" && e.kind === "event-cancelled")).toHaveLength(1)
+    expect(sentEmails.filter((e) => e.to === crewMember.email && e.kind === "event-cancelled")).toHaveLength(1)
   })
 })

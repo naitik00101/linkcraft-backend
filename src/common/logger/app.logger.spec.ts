@@ -62,10 +62,10 @@ describe("requestLogger", () => {
       warn: jest.spyOn(Logger, "warn").mockImplementation(),
       error: jest.spyOn(Logger, "error").mockImplementation(),
     }
-    const res = Object.assign(new EventEmitter(), { statusCode: status })
+    const res = Object.assign(new EventEmitter(), { statusCode: status, setHeader: jest.fn() })
     const next: NextFunction = jest.fn()
 
-    requestLogger({ method: "GET", path: "/api/x" } as Request, res as unknown as Response, next)
+    requestLogger({ method: "GET", path: "/api/x", headers: {} } as Request, res as unknown as Response, next)
     expect(spies.log).toHaveBeenCalledWith("→ GET /api/x")
     expect(next).toHaveBeenCalled()
 

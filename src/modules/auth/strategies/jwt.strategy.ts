@@ -15,6 +15,7 @@ import { Strategy } from "passport-jwt"
 import { AUTH_COOKIES } from "@linkcraft/contracts"
 
 
+import { setContextUserId } from "../../../common/context/request-context"
 import type {
   AuthenticatedUser,
   JwtPayload,
@@ -50,6 +51,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, "jwt") {
     ])
     // console.debug("[JwtStrategy.validate] sub:", payload.sub, "userFound:", Boolean(user), "sessionActive:", sessionActive)
     if (!user || !sessionActive) throw new UnauthorizedException()
-    return { id: user.id, email: user.email, roles: user.roles, sessionId: payload.sid }
+    setContextUserId(user.id)
+    return { id: user.id, email: user.email, roles: user.roles, onboardedRoles: user.onboardedRoles ?? [], sessionId: payload.sid }
   }
 }

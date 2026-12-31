@@ -11,14 +11,29 @@ import { Public } from "../../common/decorators/public.decorator"
 
 import { Roles } from "../../common/decorators/roles.decorator"
 
-import { ActiveRoleBody, AddRoleBody, FreelancerQueryDto, RolePrefsBody, UpdateProfileBody } from "../domain/dto"
+import { ActiveRoleBody, AddRoleBody, CompleteOnboardingBody, FreelancerQueryDto, RolePrefsBody, UpdateProfileBody } from "../domain/dto"
 
 import { ProfilesService } from "./profiles.service"
+import { OnboardingService } from "./onboarding.service"
 
 
 @Controller()
 export class ProfilesController {
-  constructor(private readonly profiles: ProfilesService) {}
+  constructor(
+    private readonly profiles: ProfilesService,
+    private readonly onboarding: OnboardingService
+  ) {}
+
+  @Get("me/onboarding")
+  onboardingStatus(@CurrentUser("id") userId: string) {
+    return this.onboarding.status(userId)
+  }
+
+  @Post("me/onboarding/complete")
+  @HttpCode(200)
+  completeOnboarding(@CurrentUser("id") userId: string, @Body() body: CompleteOnboardingBody) {
+    return this.onboarding.complete(userId, body.role)
+  }
 
   /** Return the signed-in user's own profile. */
   @Get("profiles/me")

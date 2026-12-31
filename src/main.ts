@@ -14,12 +14,13 @@ import type { Env } from "./config/env.validation"
 
 /** Boots the HTTP server on the PORT from the validated environment. */
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-    logger: new AppLogger({ depth: null, maxArrayLength: Infinity, maxStringLength: Infinity }),
-  })
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true })
+  const config = app.get<ConfigService<Env, true>>(ConfigService)
+  const json = config.get("NODE_ENV", { infer: true }) === "production"
+  app.useLogger(new AppLogger({ depth: null, maxArrayLength: Infinity, maxStringLength: Infinity, json }))
   setupApp(app)
 
-  const port = app.get<ConfigService<Env, true>>(ConfigService).get("PORT", { infer: true })
+  const port = config.get("PORT", { infer: true })
   await app.listen(port)
   Logger.log(`API listening on http://localhost:${port}/api`, "Bootstrap")
 }

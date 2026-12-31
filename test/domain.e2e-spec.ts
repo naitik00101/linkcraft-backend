@@ -15,6 +15,7 @@ import { Test } from "@nestjs/testing"
 import { Connection } from "mongoose"
 import request from "supertest"
 
+import { markOnboarded } from "./onboard"
 import { AppModule } from "../src/app.module"
 import { setupApp } from "../src/app.setup"
 import { MailService } from "../src/modules/mail/mail.service"
@@ -62,14 +63,6 @@ const mailStub = {
       kind: "application-status",
     })
   },
-  sendEventRegistrationEmail: async (
-    to: string,
-    _attendeeName: string,
-    eventTitle: string,
-    status: string
-  ) => {
-    notices.push({ to, subject: `${status}: ${eventTitle}`, kind: `event-${status}` })
-  },
   sendEventCancelledEmail: async (to: string, _attendeeName: string, eventTitle: string) => {
     notices.push({ to, subject: `Event cancelled: ${eventTitle}`, kind: "event-cancelled" })
   },
@@ -98,7 +91,7 @@ const mailStub = {
 
 type Agent = ReturnType<typeof request.agent>
 
-// Business flows end to end: profiles, orgs, listings, applications and status rules, messages, saves, events/registrations and admin moderation.
+// Business flows end to end: profiles, orgs, listings, applications and status rules, messages, saves, events with paid crew roles and admin moderation.
 describe("Domain flows (e2e)", () => {
   let app: NestExpressApplication
   let server: ReturnType<NestExpressApplication["getHttpServer"]>
@@ -113,6 +106,7 @@ describe("Domain flows (e2e)", () => {
       .expect(200)
     const agent = request.agent(server)
     await agent.post("/api/auth/sign-in").send({ email, password: "Str0ng!Pass" }).expect(200)
+    await markOnboarded(app, email)
     const me = await agent.get("/api/auth/me").expect(200)
     return { agent, id: me.body.data.id, email }
   }
@@ -198,6 +192,24 @@ describe("Domain flows (e2e)", () => {
     expect(page.body.data.listings).toHaveLength(1)
   })
 
+  it("job preferences only take taxonomy roles and match listings by role family or title", async () => {
+    await member.agent.patch("/api/profiles/me").send({ jobRoles: ["Wizard"] }).expect(400)
+    await member.agent.patch("/api/profiles/me").send({ jobRoles: ["UI Designer", "UI Designer"] }).expect(400)
+    await member.agent.patch("/api/profiles/me").send({ employmentTypes: ["gig"] }).expect(400)
+
+    const saved = await member.agent
+      .patch("/api/profiles/me")
+      .send({ jobRoles: ["UI Designer", "Nurse"], employmentTypes: ["full-time"], workModes: ["remote"], noticePeriod: "30-days", yearsExperience: 4 })
+      .expect(200)
+    expect(saved.body.data).toMatchObject({ jobRoles: ["UI Designer", "Nurse"], employmentTypes: ["full-time"], workModes: ["remote"], noticePeriod: "30-days", yearsExperience: 4 })
+
+    const byFamily = await request(server).get("/api/listings?roles=UI%20Designer&mode=remote").expect(200)
+    expect(byFamily.body.data.items.map((l: { id: string }) => l.id)).toContain(listingId)
+    const none = await request(server).get("/api/listings?roles=Nurse").expect(200)
+    expect(none.body.data.total).toBe(0)
+    await request(server).get("/api/listings?roles=Wizard").expect(400)
+  })
+
   it("applicant applies once, owner cannot apply, only owner moves status", async () => {
     await company.agent.post(`/api/listings/${listingId}/applications`).send({}).expect(403)
 
@@ -265,114 +277,97 @@ describe("Domain flows (e2e)", () => {
     expect((await member.agent.get("/api/me/saves")).body.data).toHaveLength(0)
   })
 
-  it("events: publish, seat-safe registration with waitlist, staff roles fill up", async () => {
+  it("events: paid crew roles fit the capacity, publish, and fill up race-safely", async () => {
     const organizer = await account("Olive Organizer", ["organizer"])
     await organizer.agent.post("/api/orgs/me").send({ kind: "organizer", name: "Olive Events" }).expect(201)
+    const base = {
+      title: "Design Meetup",
+      about: "Talks",
+      startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+      mode: "on-site",
+      category: "Design",
+      city: "Pune",
+    }
+    await organizer.agent.post("/api/events").send({ ...base, capacity: 2 }).expect(400)
+    await organizer.agent
+      .post("/api/events")
+      .send({ ...base, capacity: 1, staffRoles: [{ role: "Setup crew", slots: 2, pay: "₹1,200" }] })
+      .expect(400)
     const event = await organizer.agent
       .post("/api/events")
-      .send({
-        title: "Design Meetup",
-        about: "Talks",
-        startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
-        mode: "on-site",
-        category: "Design",
-        capacity: 2,
-        city: "Pune",
-        staffRoles: [{ role: "Volunteer", slots: 1 }],
-      })
+      .send({ ...base, capacity: 3, staffRoles: [{ role: "Setup crew", slots: 2, pay: "₹1,200" }] })
       .expect(201)
     const { id, slug } = event.body.data
-    await organizer.agent.patch(`/api/events/${id}`).send({ title: "Design Meetup 2" }).expect(200)
+    expect(event.body.data).toMatchObject({ capacity: 3 })
+    await organizer.agent.patch(`/api/events/${id}`).send({ capacity: 1 }).expect(400)
+    await organizer.agent.patch(`/api/events/${id}`).send({ title: "Design Meetup 2", capacity: 2 }).expect(200)
     const mine = await organizer.agent.get("/api/me/events").expect(200)
-    expect(mine.body.data[0]).toMatchObject({ title: "Design Meetup 2" })
+    expect(mine.body.data[0]).toMatchObject({ title: "Design Meetup 2", capacity: 2 })
     expect(mine.body.data[0].staffRoles).toHaveLength(1)
     expect((await request(server).get(`/api/events/${slug}`)).status).toBe(404)
     await stranger.agent.post(`/api/events/${id}/publish`).expect(403)
     await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
-
-    const register = (email: string) =>
-      request(server).post(`/api/events/${id}/registrations`).send({ name: "Guest", email })
-    const results = await Promise.all(["a@x.com", "b@x.com", "c@x.com"].map((e) => register(e)))
-    const statuses = results.map((r) => r.body.data?.status).sort()
-    expect(statuses).toEqual(["registered", "registered", "waitlist"])
-    await register("a@x.com").expect(409)
+    await request(server).post(`/api/events/${id}/registrations`).send({ name: "Guest", email: "a@x.com" }).expect(404)
 
     const detail = await request(server).get(`/api/events/${slug}`).expect(200)
-    expect(detail.body.data.registeredCount).toBe(2)
-    const roster = await organizer.agent.get(`/api/events/${id}/registrations`).expect(200)
-    expect(roster.body.data).toHaveLength(3)
-    await member.agent.get(`/api/events/${id}/registrations`).expect(403)
-
+    expect(detail.body.data).not.toHaveProperty("registeredCount")
     const roleId = detail.body.data.staffRoles[0].id
-    const first = await member.agent.post(`/api/events/${id}/roles/${roleId}/applications`).send({}).expect(201)
-    const second = await stranger.agent.post(`/api/events/${id}/roles/${roleId}/applications`).send({}).expect(201)
-    await organizer.agent.patch(`/api/applications/${first.body.data.id}/status`).send({ status: "hired" }).expect(200)
-    await organizer.agent.patch(`/api/applications/${second.body.data.id}/status`).send({ status: "hired" }).expect(409)
+    const third = await account("Pia Crew", ["member"])
+    await organizer.agent.post(`/api/events/${id}/roles/${roleId}/applications`).send({}).expect(403)
+    const applied = await Promise.all(
+      [member, stranger, third].map((who) =>
+        who.agent.post(`/api/events/${id}/roles/${roleId}/applications`).send({ note: "Available" }).expect(201)
+      )
+    )
+    await member.agent.post(`/api/events/${id}/roles/${roleId}/applications`).send({}).expect(409)
+    const hires = await Promise.all(
+      applied.map((a) => organizer.agent.patch(`/api/applications/${a.body.data.id}/status`).send({ status: "hired" }))
+    )
+    expect(hires.map((h) => h.status).sort()).toEqual([200, 200, 409])
     const after = await request(server).get(`/api/events/${slug}`).expect(200)
-    expect(after.body.data.staffRoles[0].filled).toBe(1)
+    expect(after.body.data.staffRoles[0].filled).toBe(2)
+    await account("Late Crew", ["member"]).then((late) =>
+      late.agent.post(`/api/events/${id}/roles/${roleId}/applications`).send({}).expect(409)
+    )
   })
 
-  it("events: capacity bounds, registration cancel, and waitlist promotion", async () => {
-    const organizer = await account("Walt Waitlist", ["organizer"])
+  it("events: cancelling notifies active crew applicants only", async () => {
+    const organizer = await account("Walt Organizer", ["organizer"])
     await organizer.agent.post("/api/orgs/me").send({ kind: "organizer", name: "Walt Events" }).expect(201)
     const created = await organizer.agent
       .post("/api/events")
       .send({
-        title: "Waitlist Workshop",
+        title: "Crew Workshop",
         about: "Hands-on",
         startsAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
         mode: "on-site",
         category: "Design",
-        capacity: 2,
+        capacity: 3,
+        staffRoles: [{ role: "Check-in staff", slots: 3, pay: "₹1,500" }],
       })
       .expect(201)
-    const { id, slug } = created.body.data
+    const { id } = created.body.data
+    const roleId = created.body.data.staffRoles[0].id
     await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
 
-    const register = (name: string, email: string) =>
-      request(server).post(`/api/events/${id}/registrations`).send({ name, email }).expect(201)
+    const active = await account("Ava Active", ["member"])
+    const rejected = await account("Ray Rejected", ["member"])
+    const withdrawn = await account("Wes Withdrawn", ["member"])
+    const apps = await Promise.all(
+      [active, rejected, withdrawn].map((who) =>
+        who.agent.post(`/api/events/${id}/roles/${roleId}/applications`).send({}).expect(201)
+      )
+    )
+    await organizer.agent.patch(`/api/applications/${apps[1].body.data.id}/status`).send({ status: "rejected" }).expect(200)
+    await withdrawn.agent.post(`/api/applications/${apps[2].body.data.id}/withdraw`).expect(200)
 
-    const rMember = await register("Meera", member.email)
-    const rSecond = await register("Second", "second@x.com")
-    const rWait1 = await register("Wait1", "w1@x.com")
-    const rWait2 = await register("Wait2", "w2@x.com")
-    const rWait3 = await register("Wait3", "w3@x.com")
-
-    expect(rMember.body.data.status).toBe("registered")
-    expect(rSecond.body.data.status).toBe("registered")
-    expect(rWait1.body.data.status).toBe("waitlist")
-    expect(rWait2.body.data.status).toBe("waitlist")
-    expect(rWait3.body.data.status).toBe("waitlist")
-
-    // Lowering capacity below registeredCount must be rejected with 400.
-    await organizer.agent.patch(`/api/events/${id}`).send({ capacity: 1 }).expect(400)
-
-    // Attendee cancels their own registration -> oldest waitlisted (w1) is promoted.
-    await member.agent.post(`/api/events/${id}/registrations/cancel`).expect(200)
-    // Organizer cancels second@x.com by registrationId -> next oldest waitlisted (w2) is promoted.
-    await organizer.agent.post(`/api/events/${id}/registrations/${rSecond.body.data.id}/cancel`).expect(200)
-
-    const midRoster = await organizer.agent.get(`/api/events/${id}/registrations`).expect(200)
-    const byEmail = new Map(midRoster.body.data.map((r: { email: string; status: string }) => [r.email, r.status]))
-    expect(byEmail.get(member.email)).toBe("cancelled")
-    expect(byEmail.get("second@x.com")).toBe("cancelled")
-    expect(byEmail.get("w1@x.com")).toBe("registered")
-    expect(byEmail.get("w2@x.com")).toBe("registered")
-    expect(byEmail.get("w3@x.com")).toBe("waitlist")
-
-    // Raising capacity opens a new seat and promotes w3 from the waitlist.
-    const raised = await organizer.agent.patch(`/api/events/${id}`).send({ capacity: 3 }).expect(200)
-    expect(raised.body.data.registeredCount).toBe(3)
-
-    const finalRoster = await organizer.agent.get(`/api/events/${id}/registrations`).expect(200)
-    const w3 = finalRoster.body.data.find((r: { email: string }) => r.email === "w3@x.com")
-    expect(w3.status).toBe("registered")
-
-    const detail = await request(server).get(`/api/events/${slug}`).expect(200)
-    expect(detail.body.data.registeredCount).toBe(3)
-    expect(notices.some((n) => n.to === member.email && n.kind === "event-cancelled")).toBe(true)
-    expect(notices.some((n) => n.to === "w1@x.com" && n.kind === "event-promoted")).toBe(true)
-    expect(notices.some((n) => n.to === "w3@x.com" && n.kind === "event-promoted")).toBe(true)
+    notices.length = 0
+    await organizer.agent.post(`/api/events/${id}/cancel`).expect(200)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(notices.filter((n) => n.kind === "event-cancelled").map((n) => n.to)).toEqual([active.email])
+    const alerts = await active.agent.get("/api/me/notifications").expect(200)
+    expect(alerts.body.data.items[0]).toMatchObject({ link: "/dashboard/member/crew" })
+    expect(alerts.body.data.items[0].text).toContain("Crew Workshop was cancelled")
   })
 
   it("admin: verification queue, report removal and audit trail", async () => {
@@ -410,7 +405,7 @@ describe("Domain flows (e2e)", () => {
     await member.agent.get("/api/admin/audit").expect(403)
   })
 
-  it("cancelled events cannot be published, edited or registered for; past events take no sign-ups", async () => {
+  it("cancelled events cannot be published, edited or staffed; past events take no crew applications", async () => {
     const organizer = await account("Cora Canceller", ["organizer"])
     await organizer.agent.post("/api/orgs/me").send({ kind: "organizer", name: "Cora Events" }).expect(201)
     const body = {
@@ -419,24 +414,26 @@ describe("Domain flows (e2e)", () => {
       mode: "on-site",
       category: "Design",
       capacity: 5,
+      staffRoles: [{ role: "Setup crew", slots: 5, pay: "₹1,200" }],
     }
     const make = (startsAt: Date) =>
       organizer.agent.post("/api/events").send({ ...body, startsAt: startsAt.toISOString() }).expect(201)
     const future = await make(new Date(Date.now() + 5 * 86_400_000))
     const id = future.body.data.id
+    const roleId = future.body.data.staffRoles[0].id
     await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
     await organizer.agent.post(`/api/events/${id}/cancel`).expect(200)
     await organizer.agent.post(`/api/events/${id}/cancel`).expect(409)
     await organizer.agent.post(`/api/events/${id}/publish`).expect(409)
     await organizer.agent.patch(`/api/events/${id}`).send({ title: "Zombie" }).expect(409)
-    await request(server).post(`/api/events/${id}/registrations`).send({ name: "G", email: "late@x.com" }).expect(404)
+    await member.agent.post(`/api/events/${id}/roles/${roleId}/applications`).send({}).expect(404)
 
     const past = await make(new Date(Date.now() - 86_400_000))
     await organizer.agent.post(`/api/events/${past.body.data.id}/publish`).expect(200)
-    await request(server)
-      .post(`/api/events/${past.body.data.id}/registrations`)
-      .send({ name: "G", email: "late@x.com" })
-      .expect(400)
+    await member.agent
+      .post(`/api/events/${past.body.data.id}/roles/${past.body.data.staffRoles[0].id}/applications`)
+      .send({})
+      .expect(409)
   })
 
   it("saves and reports reject removed or unknown items", async () => {
@@ -513,7 +510,7 @@ describe("Domain flows (e2e)", () => {
     expect(profile.body.data.name).toBe("patpartial")
   })
 
-  it("admin: lists events in every status, cancels with attendee notice, and serves stats", async () => {
+  it("admin: lists events in every status, cancels with crew notice, and serves stats", async () => {
     const admin = await account("Cara Canceller", ["member"])
     await users.addRole(admin.id, "admin")
     const organizer = await account("Ezra Events", ["organizer"])
@@ -527,12 +524,13 @@ describe("Domain flows (e2e)", () => {
         mode: "remote",
         category: "Design",
         capacity: 5,
-        staffRoles: [],
+        staffRoles: [{ role: "Online moderator", slots: 2, pay: "₹2,500" }],
       })
       .expect(201)
     const id = created.body.data.id
     await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
-    await request(server).post(`/api/events/${id}/registrations`).send({ name: "Gia Guest", email: "gia@example.com" }).expect(201)
+    const gia = await account("Gia Crew", ["member"])
+    await gia.agent.post(`/api/events/${id}/roles/${created.body.data.staffRoles[0].id}/applications`).send({}).expect(201)
 
     const published = await admin.agent.get("/api/admin/events?status=published").expect(200)
     expect(published.body.data.items.map((e: { id: string }) => e.id)).toContain(id)
@@ -541,7 +539,7 @@ describe("Domain flows (e2e)", () => {
     await admin.agent.post(`/api/admin/events/${id}/cancel`).expect(200)
     await admin.agent.post(`/api/admin/events/${id}/cancel`).expect(409)
     await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(notices.some((n) => n.to === "gia@example.com" && n.kind === "event-cancelled")).toBe(true)
+    expect(notices.some((n) => n.to === gia.email && n.kind === "event-cancelled")).toBe(true)
     const cancelled = await admin.agent.get("/api/admin/events?status=cancelled").expect(200)
     expect(cancelled.body.data.items.map((e: { id: string }) => e.id)).toContain(id)
     const audit = await admin.agent.get("/api/admin/audit").expect(200)

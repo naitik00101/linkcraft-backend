@@ -21,7 +21,6 @@ import {
   OrgSchema,
   ProfileSchema,
   ProfileVisitSchema,
-  RegistrationSchema,
   ReportSchema,
   SaveSchema,
 } from "./models"
@@ -40,7 +39,6 @@ const models = MongooseModule.forFeature([
   { name: MODELS.listing, schema: ListingSchema },
   { name: MODELS.application, schema: ApplicationSchema },
   { name: MODELS.event, schema: EventSchema },
-  { name: MODELS.registration, schema: RegistrationSchema },
   { name: MODELS.save, schema: SaveSchema },
   { name: MODELS.message, schema: MessageSchema },
   { name: MODELS.notification, schema: NotificationSchema },

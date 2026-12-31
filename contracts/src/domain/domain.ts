@@ -5,13 +5,21 @@
 
 import { z } from "zod"
 
-import { LoginRoleSchema, SignupRoleSchema, UserRoleSchema, type UserRole } from "../auth/roles"
+import { LoginRoleSchema, SignupRoleSchema, UserRoleSchema, type SignupRole, type UserRole } from "../auth/roles"
+import { isJobRole } from "./job-roles"
 
 // Enums live as `as const` arrays so one list drives the zod schema, the TS type and the Mongoose enum.
 // What kind of opportunity a listing is.
 export const LISTING_TYPES = ["job", "project", "collaboration"] as const
 export const WORK_MODES = ["remote", "hybrid", "on-site"] as const
 export const EXPERIENCE_LEVELS = ["entry", "mid", "senior", "any"] as const
+export const EMPLOYMENT_TYPES = ["full-time", "part-time", "contract", "internship", "freelance", "temporary"] as const
+export const NOTICE_PERIODS = ["immediate", "15-days", "30-days", "60-days", "90-days"] as const
+export const ORG_SIZES = ["1-10", "11-50", "51-200", "201-1000", "1000+"] as const
+export const LANGUAGES = [
+  "English", "Hindi", "Bengali", "Marathi", "Telugu", "Tamil", "Gujarati", "Urdu", "Kannada", "Odia",
+  "Malayalam", "Punjabi", "Assamese", "French", "German", "Spanish", "Arabic", "Japanese", "Mandarin",
+] as const
 export const ORG_KINDS = ["company", "organizer"] as const
 // Verification badge shown on profiles and orgs; admins move it, users cannot.
 export const TRUST_STATES =["unverified", "pending", "verified"] as const
@@ -30,11 +38,6 @@ export const APPLICATION_STATUSES = [
   "rejected",
   "withdrawn",
 ] as const
-// Lifecycle of one event registration:
-// "registered" holds a seat (counted in the event's registeredCount).
-// "waitlist" means the event was full; the oldest waitlisted person is moved to "registered" when a seat opens.
-// "cancelled" was cancelled by the person or the organizer. The row is kept for history and holds no seat.
-export const REGISTRATION_STATUSES = ["registered", "waitlist", "cancelled"] as const
 // Things a user can bookmark / things a user can report.
 export const SAVE_TARGETS =["listing", "event", "freelancer"] as const
 export const REPORT_TARGETS = ["listing", "event", "profile", "organization"] as const
@@ -45,6 +48,10 @@ export const PAGE_SIZE = 20
 export const ListingTypeSchema = z.enum(LISTING_TYPES)
 export const WorkModeSchema = z.enum(WORK_MODES)
 export const ExperienceLevelSchema = z.enum(EXPERIENCE_LEVELS)
+export const EmploymentTypeSchema = z.enum(EMPLOYMENT_TYPES)
+export const NoticePeriodSchema = z.enum(NOTICE_PERIODS)
+export const OrgSizeSchema = z.enum(ORG_SIZES)
+export const LanguageSchema = z.enum(LANGUAGES)
 export const OrgKindSchema = z.enum(ORG_KINDS)
 export const ApplicationStatusSchema = z.enum(APPLICATION_STATUSES)
 export const SaveTargetSchema = z.enum(SAVE_TARGETS)
@@ -53,6 +60,10 @@ export const ReportTargetSchema = z.enum(REPORT_TARGETS)
 export type ListingType = z.infer<typeof ListingTypeSchema>
 export type WorkMode = z.infer<typeof WorkModeSchema>
 export type ExperienceLevel = z.infer<typeof ExperienceLevelSchema>
+export type EmploymentType = z.infer<typeof EmploymentTypeSchema>
+export type NoticePeriod = z.infer<typeof NoticePeriodSchema>
+export type OrgSize = z.infer<typeof OrgSizeSchema>
+export type Language = z.infer<typeof LanguageSchema>
 export type OrgKind = z.infer<typeof OrgKindSchema>
 export type TrustState = (typeof TRUST_STATES)[number]
 export type ListingStatus = (typeof LISTING_STATUSES)[number]
@@ -60,7 +71,6 @@ export type EventStatus = (typeof EVENT_STATUSES)[number]
 export type EventMode = (typeof EVENT_MODES)[number]
 export type ApplicationKind = (typeof APPLICATION_KINDS)[number]
 export type ApplicationStatus = z.infer<typeof ApplicationStatusSchema>
-export type RegistrationStatus = (typeof REGISTRATION_STATUSES)[number]
 export type SaveTarget = z.infer<typeof SaveTargetSchema>
 export type ReportTarget = z.infer<typeof ReportTargetSchema>
 export type ReportStatus = (typeof REPORT_STATUSES)[number]
@@ -95,6 +105,9 @@ const urlSchema = z
 const httpsUrl = urlSchema.refine((v) => v.startsWith("https://"), "Use an https:// link.")
 const objectId = z.string().regex(/^[a-f\d]{24}$/i, "Invalid id.")
 const pageSchema = z.coerce.number().int().min(1).max(10_000).default(1)
+const jobRole = z.string().trim().refine((role): boolean => isJobRole(role), "Pick a role from the list.")
+const uniqueList = <T extends z.ZodType>(item: T, max: number) =>
+  z.array(item).max(max).refine((list) => new Set(list).size === list.length, "Each option can be picked once.")
 // Query strings send multi-value filters as "a,b,c"; this turns that into a validated array (max 12 values) and passes real arrays through.
 const csv = <T extends z.ZodType>(item: T) =>
   z.preprocess(
@@ -128,6 +141,15 @@ export const UpdateProfileSchema =z.object({
   rate: text(50).optional(),
   yearsExperience: z.number().int().min(0).max(60).optional(),
   skills: z.array(requiredText(40)).max(30).optional(),
+  jobRoles: uniqueList(jobRole, 10).optional(),
+  employmentTypes: uniqueList(EmploymentTypeSchema, EMPLOYMENT_TYPES.length).optional(),
+  workModes: uniqueList(WorkModeSchema, WORK_MODES.length).optional(),
+  noticePeriod: z.union([NoticePeriodSchema, z.literal("")]).optional(),
+  languages: uniqueList(LanguageSchema, LANGUAGES.length).optional(),
+  expectedPay: text(60).optional(),
+  phone: z
+    .union([z.string().trim().regex(/^\+?[0-9][0-9 -]{6,16}[0-9]$/, "Enter a valid phone number."), z.literal("")])
+    .optional(),
   links: z.array(urlSchema).max(10).optional(),
   services: z.array(ServiceSchema).max(10).optional(),
   projects: z.array(PortfolioItemSchema).max(20).optional(),
@@ -144,6 +166,7 @@ export const RolePrefsSchema = z.object({
   hiddenRoles: z.array(SignupRoleSchema).max(4).optional(),
 })
 export const ActiveRoleSchema = z.object({ role: UserRoleSchema })
+export const CompleteOnboardingSchema = z.object({ role: SignupRoleSchema })
 
 export const FreelancerQuerySchema = z.object({
   q: text(100).optional(),
@@ -160,6 +183,8 @@ const orgFields = {
   website: z.union([urlSchema, z.literal("")]),
   city: text(80),
   category: text(60),
+  size: z.union([OrgSizeSchema, z.literal("")]),
+  foundedYear: z.number().int().min(1800, "Enter a real year.").max(new Date().getFullYear(), "That year is in the future.").nullable(),
 }
 export const UpsertOrgSchema = z.object({
   kind: OrgKindSchema,
@@ -168,6 +193,8 @@ export const UpsertOrgSchema = z.object({
   website: orgFields.website.default(""),
   city: orgFields.city.default(""),
   category: orgFields.category.default(""),
+  size: orgFields.size.default(""),
+  foundedYear: orgFields.foundedYear.default(null),
 })
 /** No defaults here: a PATCH must only touch the fields the client sent. */
 export const UpdateOrgSchema = z.object({ kind: OrgKindSchema, ...orgFields }).partial().extend({ kind: OrgKindSchema })
@@ -206,6 +233,7 @@ export const ListingQuerySchema =z.object({
   mode: csv(WorkModeSchema),
   level: csv(ExperienceLevelSchema),
   category: csv(text(60)),
+  roles: csv(jobRole),
   city: text(80).optional(),
   orgId: z.string().length(24).optional(),
   page: pageSchema,
@@ -256,18 +284,18 @@ const eventFields = {
   startsAt: z.coerce.date(),
   mode: z.enum(EVENT_MODES),
   category: requiredText(60, "Pick a category."),
-  // Seats. On edit the server also refuses a value below the people already registered,
-  // and raising it moves waitlisted people into the new seats.
   capacity: z.number().int().min(1).max(100_000),
-  staffRoles: z.array(StaffRoleInputSchema).max(15),
+  staffRoles: z.array(StaffRoleInputSchema).min(1, "Add at least one paid role.").max(15),
   schedule: z.array(ScheduleItemSchema).max(30),
 }
 export const EventBodySchema = z.object({
   ...eventFields,
   city: eventFields.city.default(""),
   venue: eventFields.venue.default(""),
-  staffRoles: eventFields.staffRoles.default([]),
   schedule: eventFields.schedule.default([]),
+}).refine((event) => event.staffRoles.reduce((sum, role) => sum + role.slots, 0) <= event.capacity, {
+  message: "Role slots add up to more than the event capacity.",
+  path: ["staffRoles"],
 })
 /** No defaults here: a PATCH must not wipe staff roles or the schedule. */
 export const UpdateEventSchema = z.object(eventFields).partial()
@@ -278,11 +306,6 @@ export const EventQuerySchema = z.object({
   mode: csv(z.enum(EVENT_MODES)),
   staff: z.enum(["true"]).optional(),
   page: pageSchema,
-})
-// Email is lowercased here so the unique (eventId, email) index treats "A@x.com" and "a@x.com" as the same person.
-export const RegistrationBodySchema =z.object({
-  name: requiredText(100, "Enter your name."),
-  email: z.string().trim().toLowerCase().email("Enter a valid email address.").max(200),
 })
 
 export const SaveBodySchema = z.object({
@@ -314,6 +337,7 @@ export type UpdateProfileDto =z.infer<typeof UpdateProfileSchema>
 export type AddRoleDto = z.infer<typeof AddRoleSchema>
 export type RolePrefsDto = z.infer<typeof RolePrefsSchema>
 export type ActiveRoleDto = z.infer<typeof ActiveRoleSchema>
+export type CompleteOnboardingDto = z.infer<typeof CompleteOnboardingSchema>
 export type CompanyEventsOrgDto = z.infer<typeof CompanyEventsOrgSchema>
 export type InviteBodyDto = z.infer<typeof InviteBodySchema>
 export type EmailPrefsDto = z.infer<typeof EmailPrefsSchema>
@@ -331,7 +355,6 @@ export type ApplicationsQuery = z.infer<typeof ApplicationsQuerySchema>
 export type EventBodyDto = z.infer<typeof EventBodySchema>
 export type UpdateEventDto = z.infer<typeof UpdateEventSchema>
 export type EventQuery = z.infer<typeof EventQuerySchema>
-export type RegistrationBodyDto = z.infer<typeof RegistrationBodySchema>
 export type SaveBodyDto = z.infer<typeof SaveBodySchema>
 export type MessageBodyDto = z.infer<typeof MessageBodySchema>
 export type ReportBodyDto = z.infer<typeof ReportBodySchema>
@@ -357,6 +380,11 @@ export interface ProfileView {
   rate: string
   yearsExperience: number
   skills: string[]
+  jobRoles: string[]
+  employmentTypes: EmploymentType[]
+  workModes: WorkMode[]
+  noticePeriod: NoticePeriod | ""
+  languages: Language[]
   links: string[]
   services: { title: string; price: string; time: string }[]
   projects: { title: string; desc: string; image: string }[]
@@ -366,6 +394,17 @@ export interface ProfileView {
 }
 export interface MyProfileView extends ProfileView {
   completeness: number
+  phone: string
+  expectedPay: string
+}
+
+export interface OnboardingRoleStatus {
+  role: SignupRole
+  done: boolean
+  missing: string[]
+}
+export interface OnboardingStatusView {
+  roles: OnboardingRoleStatus[]
 }
 
 export interface OrgView {
@@ -379,6 +418,8 @@ export interface OrgView {
   category: string
   trust: TrustState
   parent: { id: string; slug: string; name: string } | null
+  size: OrgSize | ""
+  foundedYear: number | null
 }
 
 export interface ListingView {
@@ -418,7 +459,6 @@ export interface EventView {
   mode: EventMode
   category: string
   capacity: number
-  registeredCount: number
   status: EventStatus
   staffRoles: StaffRoleView[]
   schedule: { time: string; what: string }[]
@@ -437,19 +477,6 @@ export interface ApplicationView {
   applicant: { id: string; name: string; slug: string | null }
   target: { type: "listing" | "event"; id: string; title: string; roleId?: string; roleName?: string }
   orgName: string
-}
-
-/**
- * One registration as the organizer roster and the member "My events" page see it.
- * createdAt is also the place in the waitlist queue: the oldest waitlisted row is promoted first.
- */
-export interface RegistrationView {
-  id: string
-  name: string
-  email: string
-  status: RegistrationStatus
-  createdAt: string
-  waitlistPosition: number | null
 }
 
 export interface MessageView {

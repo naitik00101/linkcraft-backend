@@ -12,6 +12,7 @@ export interface AuthUser {
   lastRole: UserRole | null
   loginRole: LoginRole
   hiddenRoles: UserRole[]
+  onboardedRoles: UserRole[]
 }
 
 export interface AuthResponse {
