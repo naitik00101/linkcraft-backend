@@ -17,12 +17,12 @@ import {
   applicationReceivedEmail,
   applicationStatusEmail,
   eventCancelledEmail,
-  eventRegistrationEmail,
   newMessageEmail,
   noticeEmail,
   orgVerificationEmail,
   passwordChangedEmail,
   passwordResetEmail,
+  projectInviteEmail,
   type RenderedEmail,
   verificationOtpEmail,
   welcomeEmail,
@@ -60,11 +60,7 @@ export class MailService {
 
   sendVerificationEmail(email: string, name: string, otp: string): Promise<void> {
     const link = this.url(`/verify-email?email=${encodeURIComponent(email)}`)
-    return this.send(
-      email,
-      verificationOtpEmail({ name, otp, link }),
-      `OTP=${otp} (${link})`
-    )
+    return this.send(email, verificationOtpEmail({ name, otp, link }), link)
   }
 
   sendWelcomeEmail(email: string, name: string, roles: string[]): Promise<void> {
@@ -83,7 +79,7 @@ export class MailService {
 
   sendPasswordResetEmail(email: string, token: string): Promise<void> {
     const link = this.url(`/reset-password?token=${encodeURIComponent(token)}`)
-    return this.send(email, passwordResetEmail({ link }), link)
+    return this.send(email, passwordResetEmail({ link }))
   }
 
   sendPasswordChangedEmail(email: string, name: string): Promise<void> {
@@ -124,39 +120,14 @@ export class MailService {
     )
   }
 
-  sendEventRegistrationEmail(
-    email: string,
-    attendeeName: string,
-    eventTitle: string,
-    status: "registered" | "waitlist" | "promoted" | "cancelled",
-    slug: string,
-    startsAt?: Date,
-    location?: string
-  ): Promise<void> {
-    const link = this.url(`/events/${encodeURIComponent(slug)}`)
-    const startsAtText = startsAt ? this.formatDate(startsAt) : undefined
-    return this.send(
-      email,
-      eventRegistrationEmail({
-        attendeeName,
-        eventTitle,
-        status,
-        startsAtText,
-        locationText: location?.trim() || undefined,
-        link,
-      }),
-      link
-    )
-  }
-
   sendEventCancelledEmail(
     email: string,
-    attendeeName: string,
+    crewName: string,
     eventTitle: string,
     slug: string
   ): Promise<void> {
     const link = this.url(`/events/${encodeURIComponent(slug)}`)
-    return this.send(email, eventCancelledEmail({ attendeeName, eventTitle, link }), link)
+    return this.send(email, eventCancelledEmail({ crewName, eventTitle, link }), link)
   }
 
   sendOrgVerificationEmail(
@@ -202,6 +173,22 @@ export class MailService {
     )
   }
 
+  sendProjectInviteEmail(
+    email: string,
+    recipientName: string,
+    orgName: string,
+    listingTitle: string,
+    note: string,
+    path: string
+  ): Promise<void> {
+    const link = this.url(path)
+    return this.send(
+      email,
+      projectInviteEmail({ recipientName, orgName, listingTitle, note, link }),
+      link
+    )
+  }
+
   sendNotice(
     email: string,
     subject: string,
@@ -221,14 +208,6 @@ export class MailService {
     if (/^https?:\/\//i.test(path)) return path
     const normalized = path.startsWith("/") ? path : `/${path}`
     return `${this.frontendUrl}${normalized}`
-  }
-
-  private formatDate(date: Date): string {
-    return `${new Intl.DateTimeFormat("en-US", {
-      dateStyle: "medium",
-      timeStyle: "short",
-      timeZone: "UTC",
-    }).format(date)} UTC`
   }
 
   private async send(

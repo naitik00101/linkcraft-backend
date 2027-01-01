@@ -8,10 +8,21 @@ import { InjectModel } from "@nestjs/mongoose"
 
 import { Model } from "mongoose"
 
-import type { UserRole } from "@linkcraft/contracts"
+import type { AuthUser, LoginRole, UserRole } from "@linkcraft/contracts"
 
 import { User, UserDocument } from "./schemas/user.schema"
 
+export function accountState(user: User): Pick<AuthUser, "name" | "roles" | "lastRole" | "loginRole" | "hiddenRoles" | "onboardedRoles"> {
+  const roles: UserRole[] = user.roles?.length ? user.roles : ["member"]
+  return {
+    name: user.name?.trim() || user.email?.split("@")[0] || "Member",
+    roles,
+    lastRole: user.lastRole && roles.includes(user.lastRole) ? user.lastRole : null,
+    loginRole: user.loginRole ?? "last",
+    hiddenRoles: (user.hiddenRoles ?? []).filter((role) => roles.includes(role)),
+    onboardedRoles: (user.onboardedRoles ?? []).filter((role) => roles.includes(role)),
+  }
+}
 
 interface CreateUserInput {
   email: string
@@ -55,6 +66,12 @@ export class UsersRepository {
     return this.model.findById(id).select("+passwordHash").exec()
   }
 
+  markOnboarded(id: string, role: UserRole): Promise<UserDocument | null> {
+    return this.model
+      .findOneAndUpdate({ _id: id, roles: role }, { $addToSet: { onboardedRoles: role } }, { returnDocument: "after" })
+      .exec()
+  }
+
   create(input: CreateUserInput): Promise<UserDocument> {
     return this.model.create(input)
   }
@@ -73,7 +90,7 @@ export class UsersRepository {
           $set: { isEmailVerified: true, emailVerificationAttempts: 0 },
           $unset: { emailVerificationTokenHash: "", emailVerificationExpires: "" },
         },
-        { new: true }
+        { returnDocument: "after" }
       )
       .exec()
   }
@@ -84,7 +101,7 @@ export class UsersRepository {
       .findOneAndUpdate(
         { _id: id, isEmailVerified: false, emailVerificationTokenHash: { $exists: true } },
         { $inc: { emailVerificationAttempts: 1 } },
-        { new: true }
+        { returnDocument: "after" }
       )
       .select("+emailVerificationAttempts")
       .exec()
@@ -139,7 +156,7 @@ export class UsersRepository {
             loginLockedUntil: "",
           },
         },
-        { new: true }
+        { returnDocument: "after" }
       )
       .exec()
   }
@@ -168,7 +185,7 @@ export class UsersRepository {
       .findOneAndUpdate(
         { _id: id },
         { $inc: { failedLoginAttempts: 1 } },
-        { new: true }
+        { returnDocument: "after" }
       )
       .select("+failedLoginAttempts")
       .exec()
@@ -215,7 +232,7 @@ export class UsersRepository {
             loginLockedUntil: "",
           },
         },
-        { new: true }
+        { returnDocument: "after" }
       )
       .exec()
   }
@@ -231,11 +248,28 @@ export class UsersRepository {
 
   /** $addToSet makes adding a role idempotent. */
   addRole(id: string, role: UserRole) {
-    return this.model.updateOne({ _id: id }, { $addToSet: { roles: role } }).exec()
+    return this.model.updateOne({ _id: id }, { $addToSet: { roles: role }, $pull: { hiddenRoles: role } }).exec()
+  }
+
+  setLastRole(id: string, role: UserRole) {
+    return this.model.updateOne({ _id: id, roles: role }, { $set: { lastRole: role } }).exec()
+  }
+
+  setRolePrefs(
+    id: string,
+    readAt: Date,
+    prefs: { loginRole: LoginRole; hiddenRoles: UserRole[] }
+  ): Promise<UserDocument | null> {
+    return this.model.findOneAndUpdate({ _id: id, updatedAt: readAt }, { $set: prefs }, { returnDocument: "after" }).exec()
   }
 
   findManyByIds(ids: string[]): Promise<UserDocument[]> {
     return this.model.find({ _id: { $in: ids } }).exec()
+  }
+
+  findManyByEmails(emails: string[]): Promise<UserDocument[]> {
+    if (!emails.length) return Promise.resolve([])
+    return this.model.find({ email: { $in: emails } }).exec()
   }
 
   /** Paged user list for the admin console. */

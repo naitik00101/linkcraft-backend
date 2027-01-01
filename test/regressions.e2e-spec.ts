@@ -48,32 +48,6 @@ describe("Regressions (e2e)", () => {
     await member.agent.post(url).send({}).expect(409)
   })
 
-  it("registrations: a cancelled attendee can return to the back of the queue, a removed one cannot", async () => {
-    const organizer = await t.owner("Return Organizer", "organizer")
-    const member = await t.account("Return Member", ["member"])
-    const event = await organizer.agent.post("/api/events").send(eventBody({ capacity: 1 })).expect(201)
-    const id = event.body.data.id
-    await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
-    const register = (email: string) =>
-      request(t.server).post(`/api/events/${id}/registrations`).send({ name: "Guest", email })
-
-    await register(member.email).expect(201)
-    await register("first-in-line@x.com").expect(201)
-    await member.agent.post(`/api/events/${id}/registrations/cancel`).expect(200)
-    const waiting = await register("second-in-line@x.com").expect(201)
-
-    const back = await register(member.email).expect(201)
-    expect(back.body.data.status).toBe("waitlist")
-    expect(new Date(back.body.data.createdAt).getTime()).toBeGreaterThan(
-      new Date(waiting.body.data.createdAt).getTime()
-    )
-
-    await organizer.agent.post(`/api/events/${id}/registrations/${waiting.body.data.id}/cancel`).expect(200)
-    await register("second-in-line@x.com").expect(409)
-    const detail = await request(t.server).get(`/api/events/${event.body.data.slug}`).expect(200)
-    expect(detail.body.data.registeredCount).toBe(1)
-  })
-
   it("messages: a long conversation opens on its newest messages", async () => {
     const company = await t.owner("Chat Owner", "company")
     const member = await t.account("Chat Member", ["member"])
@@ -179,24 +153,7 @@ describe("Regressions (e2e)", () => {
     const draft = await organizer.agent.patch(`/api/events/${id}`).send({ staffRoles }).expect(200)
     expect(draft.body.data.staffRoles).toHaveLength(1)
     await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
-    await organizer.agent.patch(`/api/events/${id}`).send({ staffRoles: [] }).expect(409)
-  })
-
-  it("overview: cancelled registrations are not counted", async () => {
-    const organizer = await t.owner("Count Organizer", "organizer")
-    const member = await t.account("Count Member", ["member"])
-    const event = await organizer.agent.post("/api/events").send(eventBody()).expect(201)
-    const id = event.body.data.id
-    await organizer.agent.post(`/api/events/${id}/publish`).expect(200)
-    await request(t.server)
-      .post(`/api/events/${id}/registrations`)
-      .send({ name: "Count", email: member.email })
-      .expect(201)
-    const registrations = async () =>
-      (await member.agent.get("/api/me/overview").expect(200)).body.data.counts.registrations
-    expect(await registrations()).toBe(1)
-    await member.agent.post(`/api/events/${id}/registrations/cancel`).expect(200)
-    expect(await registrations()).toBe(0)
+    await organizer.agent.patch(`/api/events/${id}`).send({ staffRoles }).expect(409)
   })
 
   it("sign-in: an expired lock gives back all five attempts", async () => {

@@ -1,6 +1,6 @@
 /**
  * Mongoose schemas and indexes for every business collection.
- * Indexes are part of the business rules: the unique ones are what block duplicate applications, registrations and saves.
+ * Indexes are part of the business rules: the unique ones are what block duplicate applications and saves.
  */
 
 import { Schema, Types } from "mongoose"
@@ -9,13 +9,16 @@ import type {
   ApplicationKind,
   ApplicationStatus,
   ContactMessageView,
+  EmploymentType,
   EventMode,
   EventStatus,
   ExperienceLevel,
+  Language,
   ListingStatus,
   ListingType,
+  NoticePeriod,
   OrgKind,
-  RegistrationStatus,
+  OrgSize,
   ReportStatus,
   ReportTarget,
   SaveTarget,
@@ -27,13 +30,16 @@ import {
   APPLICATION_STATUSES,
   CONTACT_STATUSES,
   CONTACT_TOPICS,
+  EMPLOYMENT_TYPES,
   EVENT_MODES,
   EVENT_STATUSES,
   EXPERIENCE_LEVELS,
+  LANGUAGES,
   LISTING_STATUSES,
   LISTING_TYPES,
+  NOTICE_PERIODS,
   ORG_KINDS,
-  REGISTRATION_STATUSES,
+  ORG_SIZES,
   REPORT_STATUSES,
   REPORT_TARGETS,
   SAVE_TARGETS,
@@ -53,13 +59,16 @@ export const MODELS = {
   listing: "Listing",
   application: "Application",
   event: "Event",
-  registration: "Registration",
   save: "Save",
   message: "Message",
   notification: "Notification",
   report: "Report",
-  audit: "AuditLog",
   contact: "ContactMessage",
+  audit: "AuditLog",
+  invite: "Invite",
+  profileVisit: "ProfileVisit",
+  emailPrefs: "EmailPrefs",
+  emailThrottle: "EmailThrottle",
 } as const
 
 // Shorthand for an ObjectId reference field; extra carries index/required/unique flags.
@@ -90,13 +99,21 @@ export interface ProfileDoc extends Stamps {
   rate: string
   yearsExperience: number
   skills: string[]
+  jobRoles: string[]
+  employmentTypes: EmploymentType[]
+  workModes: WorkMode[]
+  noticePeriod: NoticePeriod | ""
+  languages: Language[]
+  expectedPay: string
+  phone: string
   links: string[]
   services: { title: string; price: string; time: string }[]
-  projects: { title: string; desc: string }[]
+  projects: { title: string; desc: string; image?: string }[]
   experience: { role: string; org: string; when: string }[]
   trust: TrustState
   isPublic: boolean
   isFreelancer: boolean
+  hiddenByAdmin: boolean
 }
 export const ProfileSchema = new Schema<ProfileDoc>(
   {
@@ -113,13 +130,21 @@ export const ProfileSchema = new Schema<ProfileDoc>(
     rate: str(),
     yearsExperience: { type: Number, default: 0 },
     skills: { type: [String], default: [] },
+    jobRoles: { type: [String], default: [], index: true },
+    employmentTypes: { type: [String], enum: EMPLOYMENT_TYPES, default: [] },
+    workModes: { type: [String], enum: WORK_MODES, default: [] },
+    noticePeriod: { type: String, enum: [...NOTICE_PERIODS, ""], default: "" },
+    languages: { type: [String], enum: LANGUAGES, default: [] },
+    expectedPay: str(),
+    phone: str(),
     links: { type: [String], default: [] },
     services: { type: [{ _id: false, title: String, price: String, time: String }], default: [] },
-    projects: { type: [{ _id: false, title: String, desc: String }], default: [] },
+    projects: { type: [{ _id: false, title: String, desc: String, image: String }], default: [] },
     experience: { type: [{ _id: false, role: String, org: String, when: String }], default: [] },
     trust: { type: String, enum: TRUST_STATES, default: "unverified" },
     isPublic: { type: Boolean, default: true, index: true },
     isFreelancer: { type: Boolean, default: false, index: true },
+    hiddenByAdmin: { type: Boolean, default: false },
   },
   { timestamps: true }
 )
@@ -139,7 +164,11 @@ export interface OrgDoc extends Stamps {
   state: string
   city: string
   category: string
+  size: OrgSize | ""
+  foundedYear: number | null
   trust: TrustState
+  parentOrgId: Id | null
+  verification: { legalName: string; registrationId: string; phone: string; submittedAt: Date } | null
 }
 export const OrgSchema = new Schema<OrgDoc>(
   {
@@ -153,7 +182,17 @@ export const OrgSchema = new Schema<OrgDoc>(
     state: str(),
     city: str(),
     category: str(),
+    size: { type: String, enum: [...ORG_SIZES, ""], default: "" },
+    foundedYear: { type: Number, default: null },
     trust: { type: String, enum: TRUST_STATES, default: "unverified", index: true },
+    parentOrgId: ref(MODELS.org, { default: null, index: true }),
+    verification: {
+      type: new Schema(
+        { legalName: str(), registrationId: str(), phone: str(), submittedAt: { type: Date, required: true } },
+        { _id: false }
+      ),
+      default: null,
+    },
   },
   { timestamps: true }
 )
@@ -260,7 +299,7 @@ ApplicationSchema.index({ ownerId: 1, createdAt: -1 })
 ApplicationSchema.index({ listingId: 1, status: 1 })
 ApplicationSchema.index({ eventId: 1, status: 1 })
 
-/** An event page. capacity and registeredCount together are the seat counter that registration and the waitlist work on. */
+/** An event that hires paid crew. capacity is the most workers it needs; the slots of its staff roles must fit inside it. */
 export interface EventDoc extends Stamps {
   orgId: Id
   ownerId: Id
@@ -274,11 +313,7 @@ export interface EventDoc extends Stamps {
   startsAt: Date
   mode: EventMode
   category: string
-  // Total seats. The organizer can raise it at any time but never below registeredCount.
   capacity: number
-  // Seats taken right now. Changed only with atomic $inc updates (register, promote, cancel), never by read-then-write,
-  // so two requests at the same moment can never overbook the event.
-  registeredCount: number
   status: EventStatus
   staffRoles: {
     _id: Id
@@ -305,7 +340,6 @@ export const EventSchema = new Schema<EventDoc>(
     mode: { type: String, enum: EVENT_MODES, required: true },
     category: str({ required: true, index: true }),
     capacity: { type: Number, required: true },
-    registeredCount: { type: Number, default: 0 },
     status: { type: String, enum: EVENT_STATUSES, default: "draft", index: true },
     staffRoles: {
       type: [{ role: String, slots: Number, filled: { type: Number, default: 0 }, pay: String, deadline: Date }],
@@ -319,41 +353,6 @@ export const EventSchema = new Schema<EventDoc>(
 EventSchema.index({ status: 1, country: 1, state: 1, city: 1 })
 // Public event list: published, upcoming, soonest first.
 EventSchema.index({ status: 1, startsAt: 1 })
-
-/**
- * One person's sign-up for one event. Guests need no account, so the person is identified by email.
- * Rows are never deleted on cancel: status becomes "cancelled" so the organizer keeps the history.
- * createdAt doubles as the waitlist position (oldest waitlisted row is promoted first).
- */
-export interface RegistrationDoc extends Stamps {
-  eventId: Id
-  name: string
-  email: string
-  userId?: Id
-  status: RegistrationStatus
-  // Who cancelled. An attendee may sign up again; someone the organizer removed may not.
-  cancelledBy?: "attendee" | "organizer"
-}
-export const RegistrationSchema = new Schema<RegistrationDoc>(
-  {
-    eventId: ref("Event", { required: true }),
-    name: str({ required: true }),
-    email: { type: String, required: true, lowercase: true, trim: true },
-    userId: ref("User", { index: true }),
-    status: { type: String, enum: REGISTRATION_STATUSES, default: "registered" },
-    cancelledBy: { type: String, enum: ["attendee", "organizer"] },
-  },
-  { timestamps: true }
-)
-// One registration per email per event, so double-clicks and retries cannot register twice (also works for guests without userId).
-RegistrationSchema.index({ eventId: 1, email: 1 }, { unique: true })
-// Organizer roster: all rows of one event in sign-up order.
-RegistrationSchema.index({ eventId: 1, createdAt: 1 })
-// Waitlist promotion: "oldest waitlisted row of this event". Without status in the index Mongo would walk past
-// every registered row first (they are all older), which gets slow on big events.
-RegistrationSchema.index({ eventId: 1, status: 1, createdAt: 1 })
-// Member "My events": one email's rows, newest first.
-RegistrationSchema.index({ email: 1, createdAt: -1 })
 
 export interface SaveDoc extends Stamps {
   userId: Id
@@ -394,6 +393,8 @@ export interface NotificationDoc extends Stamps {
   text: string
   link: string
   readAt?: Date
+  emailKey?: string
+  emailedAt?: Date
 }
 export const NotificationSchema = new Schema<NotificationDoc>(
   {
@@ -401,13 +402,92 @@ export const NotificationSchema = new Schema<NotificationDoc>(
     text: str({ required: true }),
     link: str(),
     readAt: Date,
+    emailKey: String,
+    emailedAt: Date,
   },
   { timestamps: true }
+)
+NotificationSchema.index(
+  { userId: 1, emailKey: 1 },
+  { unique: true, partialFilterExpression: { emailKey: { $exists: true } } }
 )
 // Serves a user's notification feed, newest first.
 NotificationSchema.index({ userId: 1, createdAt: -1 })
 // TTL index: MongoDB deletes notifications after 90 days so the collection does not grow forever.
 NotificationSchema.index({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 90 })
+
+export interface InviteDoc extends Stamps {
+  listingId: Id
+  orgId: Id
+  senderId: Id
+  freelancerId: Id
+  profileId: Id
+  note: string
+  seenAt?: Date
+}
+export const InviteSchema = new Schema<InviteDoc>(
+  {
+    listingId: ref(MODELS.listing, { required: true }),
+    orgId: ref(MODELS.org, { required: true }),
+    senderId: ref("User", { required: true }),
+    freelancerId: ref("User", { required: true }),
+    profileId: ref(MODELS.profile, { required: true }),
+    note: str(),
+    seenAt: Date,
+  },
+  { timestamps: true }
+)
+InviteSchema.index({ listingId: 1, freelancerId: 1 }, { unique: true })
+InviteSchema.index({ freelancerId: 1, createdAt: -1 })
+InviteSchema.index({ senderId: 1, createdAt: -1 })
+
+export interface ProfileVisitDoc extends Stamps {
+  profileId: Id
+  orgId: Id
+  day: string
+}
+export const ProfileVisitSchema = new Schema<ProfileVisitDoc>(
+  {
+    profileId: ref(MODELS.profile, { required: true }),
+    orgId: ref(MODELS.org, { required: true }),
+    day: { type: String, required: true },
+  },
+  { timestamps: true }
+)
+ProfileVisitSchema.index({ profileId: 1, orgId: 1, day: 1 }, { unique: true })
+ProfileVisitSchema.index({ profileId: 1, updatedAt: -1 })
+ProfileVisitSchema.index({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 90 })
+
+export interface EmailPrefsDoc extends Stamps {
+  userId: Id
+  applications: boolean
+  messages: boolean
+  events: boolean
+  invites: boolean
+}
+export const EmailPrefsModelSchema = new Schema<EmailPrefsDoc>(
+  {
+    userId: ref("User", { required: true, unique: true }),
+    applications: { type: Boolean, default: true },
+    messages: { type: Boolean, default: true },
+    events: { type: Boolean, default: true },
+    invites: { type: Boolean, default: true },
+  },
+  { timestamps: true }
+)
+
+export interface EmailThrottleDoc {
+  userId: Id
+  key: string
+  emailedAt: Date
+}
+export const EmailThrottleSchema = new Schema<EmailThrottleDoc>({
+  userId: ref("User", { required: true }),
+  key: { type: String, required: true },
+  emailedAt: { type: Date, required: true },
+})
+EmailThrottleSchema.index({ userId: 1, key: 1 }, { unique: true })
+EmailThrottleSchema.index({ emailedAt: 1 }, { expireAfterSeconds: 86_400 })
 
 export interface ReportDoc extends Stamps {
   reporterId: Id

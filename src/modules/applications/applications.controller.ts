@@ -11,8 +11,9 @@
  */
 
 import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from "@nestjs/common"
+import { Throttle } from "@nestjs/throttler"
 
-
+import { RequireOnboarded } from "../../common/decorators/roles.decorator"
 import { CurrentUser } from "../../common/decorators/current-user.decorator"
 
 import { ApplicationsQueryDto, ApplyBody, ChangeStatusBody } from "../domain/dto"
@@ -25,12 +26,16 @@ export class ApplicationsController {
   constructor(private readonly applications: ApplicationsService) {}
 
   /** Submit an application to a job/gig listing; service enforces duplicate and self-apply checks. */
+  @Throttle({ default: { limit: 30, ttl: 60 * 60_000 } })
+  @RequireOnboarded("member", "freelancer")
   @Post("listings/:id/applications")
   applyToListing(@CurrentUser("id") userId: string, @Param("id") id: string, @Body() body: ApplyBody) {
     return this.applications.applyToListing(userId, id, body)
   }
 
   /** Submit an application for a specific staff role on an event. */
+  @Throttle({ default: { limit: 30, ttl: 60 * 60_000 } })
+  @RequireOnboarded("member", "freelancer")
   @Post("events/:id/roles/:roleId/applications")
   applyToStaffRole(
     @CurrentUser("id") userId: string,

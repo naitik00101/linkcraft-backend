@@ -2,13 +2,13 @@
  * Saves, messages, notifications and overview. All routes need a signed-in user.
  */
 
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Query } from "@nestjs/common"
-
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from "@nestjs/common"
+import { Throttle } from "@nestjs/throttler"
 
 import { CurrentUser } from "../../common/decorators/current-user.decorator"
 
 import type { AuthenticatedUser } from "../../common/interfaces/authenticated-user.interface"
-import { MessageBody, MessagesQueryDto, SaveBody } from "../domain/dto"
+import { EmailPrefsBody, MessageBody, MessagesQueryDto, NotificationsQueryDto, SaveBody } from "../domain/dto"
 
 import { NotificationsService } from "../domain/notifications.service"
 
@@ -63,6 +63,7 @@ export class EngagementController {
   }
 
   /** Send a message in an application thread; looks up the sender's current display name first. */
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Post("applications/:id/messages")
   async send(@CurrentUser("id") userId: string, @Param("id") id: string, @Body() body: MessageBody) {
     const user = await this.users.findById(userId)
@@ -71,8 +72,8 @@ export class EngagementController {
 
   /** List recent notifications for the signed-in user. */
   @Get("me/notifications")
-  notificationsList(@CurrentUser("id") userId: string) {
-    return this.notifications.list(userId)
+  notificationsList(@CurrentUser("id") userId: string, @Query() query: NotificationsQueryDto) {
+    return this.notifications.list(userId, query.before)
   }
 
   /** Mark all of the user's notifications as read. */
@@ -83,9 +84,26 @@ export class EngagementController {
     return { message: "Marked as read" }
   }
 
+  @Post("me/notifications/:id/read")
+  @HttpCode(200)
+  async markOneRead(@CurrentUser("id") userId: string, @Param("id") id: string) {
+    await this.notifications.markRead(userId, id)
+    return { message: "Marked as read" }
+  }
+
   /** Dashboard overview stats tailored to the user's current roles. */
   @Get("me/overview")
   overview(@CurrentUser() user: AuthenticatedUser) {
-    return this.engagement.overview(user.id, user.email, user.roles)
+    return this.engagement.overview(user.id, user.roles)
+  }
+
+  @Get("me/email-prefs")
+  emailPrefs(@CurrentUser("id") userId: string) {
+    return this.notifications.getEmailPrefs(userId)
+  }
+
+  @Patch("me/email-prefs")
+  updateEmailPrefs(@CurrentUser("id") userId: string, @Body() body: EmailPrefsBody) {
+    return this.notifications.updateEmailPrefs(userId, body)
   }
 }

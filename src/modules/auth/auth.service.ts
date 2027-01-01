@@ -65,8 +65,8 @@ import type { JwtPayload } from "../../common/interfaces/authenticated-user.inte
 import type { Env } from "../../config/env.validation"
 import { MailService } from "../mail/mail.service"
 
-import type { UserDocument } from "../users/schemas/user.schema"
-import { UsersRepository } from "../users/users.repository"
+import { User, type UserDocument } from "../users/schemas/user.schema"
+import { accountState, UsersRepository } from "../users/users.repository"
 
 import type { IssuedSession } from "./interfaces/issued-session.interface"
 import { OAuthCode } from "./schemas/oauth-code.schema"
@@ -90,6 +90,7 @@ const ROTATION_GRACE_MS = 30_000
 const GOOGLE_CODE_TTL_MS = 60_000
 const MAX_FAILED_LOGINS = 5
 const LOGIN_LOCK_MS = 15 * 60 * 1000
+const SESSION_MAX_LIFETIME_MS = 30 * 24 * HOUR_MS
 
 /**
  * Business rules for accounts and sessions.
@@ -116,6 +117,7 @@ export class AuthService {
     private readonly users: UsersRepository,
     private readonly sessions: SessionsRepository,
     @InjectModel(OAuthCode.name) private readonly oauthCodes: Model<OAuthCode>,
+    @InjectModel(User.name) private readonly userModel: Model<User>,
     private readonly jwt: JwtService,
     private readonly mail: MailService,
     private readonly config: ConfigService<Env, true>
@@ -147,27 +149,42 @@ export class AuthService {
   async signUp(dto: SignUpDto): Promise<MessageResponse> {
     // Friendly early check. On its own it is not race-safe; the unique index on email (catch below)
     // is the real guard.
-    if (await this.users.findByEmail(dto.email)) {
+    const existing = await this.users.findByEmail(dto.email)
+    if (existing?.isEmailVerified) {
       throw new ConflictException("An account with this email already exists")
     }
 
     // 6-digit numeric OTP. The raw digits go in the email; only the email-scoped SHA-256 hash is saved.
     const otp = generateOtp()
+    const pending = {
+      name: dto.name,
+      // bcrypt adds a random salt and is slow on purpose, so a leaked hash is very hard to crack.
+      passwordHash: await bcrypt.hash(dto.password, this.bcryptRounds),
+      roles: dto.roles,
+      // Store the HASH only. verifyEmail later hashes email + otp and compares in constant time.
+      emailVerificationTokenHash: this.hashOtp(dto.email, otp),
+      // The code stops working 10 minutes from now.
+      emailVerificationExpires: new Date(Date.now() + VERIFICATION_TTL_MS),
+    }
     // Declared outside the try block so it can still be used after the try/catch.
     let user: UserDocument
     try {
-      user = await this.users.create({
-        email: dto.email,
-        name: dto.name,
-        // bcrypt adds a random salt and is slow on purpose, so a leaked hash is very hard to crack.
-        passwordHash: await bcrypt.hash(dto.password, this.bcryptRounds),
-        // new Set drops duplicates in case the form sent the same role twice.
-        roles: [...new Set(dto.roles)],
-        // Store the HASH only. verifyEmail later hashes email + otp and compares in constant time.
-        emailVerificationTokenHash: this.hashOtp(dto.email, otp),
-        // The code stops working 10 minutes from now.
-        emailVerificationExpires: new Date(Date.now() + VERIFICATION_TTL_MS),
-      })
+      if (existing) {
+        const replaced = await this.userModel
+          .findOneAndUpdate(
+            { _id: existing.id, isEmailVerified: false },
+            {
+              $set: { ...pending, hasPassword: true, emailVerificationAttempts: 0, failedLoginAttempts: 0 },
+              $unset: { loginLockedUntil: "", passwordResetTokenHash: "", passwordResetExpires: "" },
+            },
+            { returnDocument: "after" }
+          )
+          .exec()
+        if (!replaced) throw new ConflictException("An account with this email already exists")
+        user = replaced
+      } else {
+        user = await this.users.create({ email: dto.email, ...pending })
+      }
     } catch (error) {
       // Two sign-ups with the same email at the same moment can both pass the early check.
       // MongoDB's unique index then rejects the second insert with code 11000; answer with the same 409.
@@ -197,22 +214,28 @@ export class AuthService {
     dto: VerifyEmailDto,
     userAgent?: string
   ): Promise<{ message: string; session: IssuedSession }> {
-    const candidate = await this.users.findByEmailWithVerification(dto.email)
+    const candidate = await this.userModel
+      .findOneAndUpdate(
+        {
+          email: dto.email,
+          isEmailVerified: false,
+          emailVerificationTokenHash: { $exists: true },
+          emailVerificationExpires: { $gt: new Date() },
+          emailVerificationAttempts: { $lt: MAX_OTP_ATTEMPTS },
+        },
+        { $inc: { emailVerificationAttempts: 1 } },
+        { returnDocument: "after" }
+      )
+      .select("+emailVerificationTokenHash +emailVerificationAttempts")
+      .exec()
     // console.debug("[auth] verify-email candidate found:", Boolean(candidate))
-    if (
-      !candidate ||
-      candidate.isEmailVerified ||
-      !candidate.emailVerificationTokenHash ||
-      !candidate.emailVerificationExpires ||
-      candidate.emailVerificationExpires <= new Date()
-    ) {
+    if (!candidate?.emailVerificationTokenHash) {
       throw new BadRequestException("This verification code is invalid or has expired")
     }
 
     const expectedHash = this.hashOtp(dto.email, dto.otp)
     if (!safeEqual(candidate.emailVerificationTokenHash, expectedHash)) {
-      const attempts = await this.users.recordVerificationFailure(candidate.id, MAX_OTP_ATTEMPTS)
-      if (attempts >= MAX_OTP_ATTEMPTS) {
+      if ((candidate.emailVerificationAttempts ?? 0) >= MAX_OTP_ATTEMPTS) {
         throw new BadRequestException("Too many wrong attempts. Request a new verification code.")
       }
       throw new BadRequestException("This verification code is invalid or has expired")
@@ -357,7 +380,12 @@ export class AuthService {
     }
 
     // Step 4: sign a new pair for the same session id, keeping the same "remember me" choice.
-    const issued = await this.issueTokens(payload.sub, session.id, session.persistent)
+    const issued = await this.issueTokens(
+      payload.sub,
+      session.id,
+      session.persistent,
+      session.createdAt.getTime()
+    )
     // Step 5: save the new hash ONLY IF the stored hash is still the one checked above (compare-and-swap).
     // The old hash is kept as previousTokenHash so the grace check in step 3a can recognise it.
     const rotated = await this.sessions.rotate(
@@ -448,6 +476,15 @@ export class AuthService {
     )
     // console.debug("[auth] reset-password token matched a user:", Boolean(user))
     mustBeValid(user, "This reset link is invalid or has expired")
+    await this.userModel
+      .updateOne(
+        { _id: user.id, isEmailVerified: false },
+        {
+          $set: { isEmailVerified: true, emailVerificationAttempts: 0 },
+          $unset: { emailVerificationTokenHash: "", emailVerificationExpires: "" },
+        }
+      )
+      .exec()
     // No session is kept: the person resetting is not signed in on this request.
     await this.sessions.deleteAllForUser(user.id)
     this.dispatch(
@@ -548,7 +585,8 @@ export class AuthService {
   private async issueTokens(
     userId: string,
     sessionId: string,
-    persistent: boolean
+    persistent: boolean,
+    sessionStartedAt = Date.now()
   ): Promise<IssuedSession> {
     // Only ids go in the token. Roles and email are read fresh from the database on every request.
     const payload: JwtPayload = { sub: userId, sid: sessionId }
@@ -577,7 +615,9 @@ export class AuthService {
       refreshToken,
       persistent,
       // TTL is in seconds; Date works in milliseconds.
-      expiresAt: new Date(Date.now() + refreshTtl * 1000),
+      expiresAt: new Date(
+        Math.min(Date.now() + refreshTtl * 1000, sessionStartedAt + SESSION_MAX_LIFETIME_MS)
+      ),
     }
   }
 
@@ -717,13 +757,10 @@ export class AuthService {
    * passwordHash or token hashes can never be sent by accident.
    */
   private toAuthUser(user: UserDocument): AuthUser {
-    // Normalize missing or empty name/roles from legacy or partial DB records so clients never read undefined.
-    const safeName = user.name?.trim() || user.email?.split("@")[0] || "Member"
     return {
       id: user.id,
       email: user.email,
-      name: safeName,
-      roles: user.roles?.length ? user.roles : ["member"],
+      ...accountState(user),
       isEmailVerified: user.isEmailVerified,
       hasPassword: user.hasPassword !== false,
       // Dates travel in JSON as ISO strings; null when the user has never logged in.

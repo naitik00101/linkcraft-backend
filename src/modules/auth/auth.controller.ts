@@ -22,7 +22,6 @@ import {
   HttpCode,
   HttpStatus,
   Post,
-  Query,
   Req,
   Res,
   UseFilters,
@@ -305,11 +304,12 @@ export class AuthController {
 
   /**
    * POST /api/auth/change-password — signed-in only.
-   * Throttle: global default.
+   * Throttle: 5 per 10 minutes per IP, to slow down guessing of the current password.
    * Body: { currentPassword, newPassword }.
    * Cookies: none changed. This device keeps its session; all other sessions are deleted.
    * Response: 200 { message }, or 400 when currentPassword is wrong.
    */
+  @Throttle({ default: { limit: 5, ttl: 10 * 60_000 } })
   @Post("change-password")
   @HttpCode(HttpStatus.OK)
   changePassword(@CurrentUser() user: AuthenticatedUser, @Body() body: ChangePasswordBody) {

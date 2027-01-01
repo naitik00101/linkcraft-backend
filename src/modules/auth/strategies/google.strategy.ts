@@ -2,7 +2,7 @@
  * Exchanges the Google OAuth code for the signed-in Google account's id, email and name.
  */
 
-import { Injectable } from "@nestjs/common"
+import { Injectable, UnauthorizedException } from "@nestjs/common"
 import { ConfigService } from "@nestjs/config"
 import { PassportStrategy } from "@nestjs/passport"
 import { Profile, Strategy, VerifyCallback } from "passport-google-oauth20"
@@ -39,6 +39,10 @@ export class GoogleStrategy extends PassportStrategy(Strategy, "google") {
     const { value: email, verified } = profile.emails?.[0] ?? {}
     if (!email || String(verified) !== "true") {
       done(new Error("Google account has no verified email"), false)
+      return
+    }
+    if (profile.emails?.[0]?.verified !== true) {
+      done(new UnauthorizedException("Google account email is not verified"), false)
       return
     }
     const result: GoogleProfile = {

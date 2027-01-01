@@ -59,7 +59,7 @@ export class SessionsRepository {
             expiresAt,
           },
         },
-        { new: true }
+        { returnDocument: "after" }
       )
       .exec()
   }

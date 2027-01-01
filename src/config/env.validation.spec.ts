@@ -32,14 +32,22 @@ describe("validateEnv", () => {
     expect(env.ALLOWED_ORIGINS).toEqual(["http://localhost:3000", "http://127.0.0.1:3000"])
   })
 
-  it("rejects origins that are malformed, miss the frontend or are not https in production", () => {
+  it("always allows the FRONTEND_URL origin, so changing it needs no other edit", () => {
+    expect(validateEnv({ ...secrets, ALLOWED_ORIGINS: "http://127.0.0.1:3000" }).ALLOWED_ORIGINS).toEqual([
+      "http://localhost:3000",
+      "http://127.0.0.1:3000",
+    ])
+    expect(
+      validateEnv({ ...secrets, FRONTEND_URL: "https://new.example.com/", ALLOWED_ORIGINS: "http://localhost:3000" })
+        .ALLOWED_ORIGINS
+    ).toEqual(["https://new.example.com", "http://localhost:3000"])
+  })
+
+  it("rejects origins that are malformed or not https in production", () => {
     expect(() => validateEnv({ ...secrets, ALLOWED_ORIGINS: "http://localhost:3000/" })).toThrow(
       /ALLOWED_ORIGINS/
     )
     expect(() => validateEnv({ ...secrets, ALLOWED_ORIGINS: "*" })).toThrow(/ALLOWED_ORIGINS/)
-    expect(() => validateEnv({ ...secrets, ALLOWED_ORIGINS: "http://127.0.0.1:3000" })).toThrow(
-      /FRONTEND_URL/
-    )
     expect(() =>
       validateEnv({ ...secrets, NODE_ENV: "production", FRONTEND_URL: "http://app.example.com" })
     ).toThrow(/https/)

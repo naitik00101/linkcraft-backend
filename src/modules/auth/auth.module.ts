@@ -13,6 +13,7 @@ import { PassportModule } from "@nestjs/passport"
 
 import { MailModule } from "../mail/mail.module"
 
+import { User, UserSchema } from "../users/schemas/user.schema"
 import { UsersModule } from "../users/users.module"
 
 import { AuthCookiesService } from "./auth-cookies.service"
@@ -38,6 +39,7 @@ import { JwtStrategy } from "./strategies/jwt.strategy"
     MongooseModule.forFeature([
       { name: Session.name, schema: SessionSchema },
       { name: OAuthCode.name, schema: OAuthCodeSchema },
+      { name: User.name, schema: UserSchema },
     ]),
     UsersModule,
     MailModule,

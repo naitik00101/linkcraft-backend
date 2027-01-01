@@ -295,98 +295,25 @@ export function applicationStatusEmail(params: {
   })
 }
 
-type EventRegStatus = "registered" | "waitlist" | "promoted" | "cancelled"
-
-const EVENT_REG_COPY: Record<
-  EventRegStatus,
-  {
-    badgeLabel: string
-    tone: BadgeTone
-    subjectPrefix: string
-    heading: (eventTitle: string) => string
-    body: (attendee: string, eventTitle: string) => string
-  }
-> = {
-  registered: {
-    badgeLabel: "Registered",
-    tone: "success",
-    subjectPrefix: "Registration confirmed",
-    heading: (eventTitle) => `You're registered for ${eventTitle}`,
-    body: (attendee, eventTitle) =>
-      `Hi ${attendee}, your seat for ${eventTitle} is confirmed. We look forward to seeing you there.`,
-  },
-  waitlist: {
-    badgeLabel: "Waitlisted",
-    tone: "warning",
-    subjectPrefix: "Added to waitlist",
-    heading: (eventTitle) => `You're on the waitlist for ${eventTitle}`,
-    body: (attendee, eventTitle) =>
-      `Hi ${attendee}, ${eventTitle} is currently full. You are on the waitlist and we will email you if a seat opens.`,
-  },
-  promoted: {
-    badgeLabel: "Spot Confirmed",
-    tone: "success",
-    subjectPrefix: "Seat opened",
-    heading: (eventTitle) => `You're off the waitlist for ${eventTitle}`,
-    body: (attendee, eventTitle) =>
-      `Hi ${attendee}, a seat opened up and your waitlist registration for ${eventTitle} is now confirmed.`,
-  },
-  cancelled: {
-    badgeLabel: "Registration Cancelled",
-    tone: "danger",
-    subjectPrefix: "Registration cancelled",
-    heading: (eventTitle) => `Registration cancelled for ${eventTitle}`,
-    body: (attendee, eventTitle) =>
-      `Hi ${attendee}, your registration for ${eventTitle} has been cancelled and your spot has been released.`,
-  },
-}
-
-export function eventRegistrationEmail(params: {
-  attendeeName: string
-  eventTitle: string
-  status: EventRegStatus
-  startsAtText?: string
-  locationText?: string
-  link: string
-}): RenderedEmail {
-  const attendee = params.attendeeName.trim() || "there"
-  const copy = EVENT_REG_COPY[params.status]
-
-  return renderLayout({
-    subject: `${copy.subjectPrefix}: ${params.eventTitle}`,
-    badge: { label: copy.badgeLabel, tone: copy.tone },
-    heading: copy.heading(params.eventTitle),
-    paragraphs: [copy.body(attendee, params.eventTitle)],
-    details: [
-      { label: "Event", value: params.eventTitle },
-      { label: "Status", value: copy.badgeLabel },
-      ...(params.startsAtText ? [{ label: "Date & Time", value: params.startsAtText }] : []),
-      ...(params.locationText ? [{ label: "Location", value: params.locationText }] : []),
-    ],
-    cta: { label: "View event", url: params.link },
-    footerNote: `You received this email because of your registration for ${params.eventTitle} on LinkCraft.`,
-  })
-}
-
 export function eventCancelledEmail(params: {
-  attendeeName: string
+  crewName: string
   eventTitle: string
   link: string
 }): RenderedEmail {
-  const attendee = params.attendeeName.trim() || "there"
+  const crew = params.crewName.trim() || "there"
   return renderLayout({
     subject: `Event cancelled: ${params.eventTitle}`,
     badge: { label: "Event Cancelled", tone: "danger" },
     heading: `${params.eventTitle} was cancelled`,
     paragraphs: [
-      `Hi ${attendee}, the organizer has cancelled ${params.eventTitle}. Your registration is no longer active.`,
+      `Hi ${crew}, the organizer has cancelled ${params.eventTitle}. Your crew application for this event is closed and no work will take place.`,
     ],
     details: [
       { label: "Event", value: params.eventTitle },
       { label: "Status", value: "Cancelled" },
     ],
     cta: { label: "View event", url: params.link },
-    footerNote: `You received this email because you were registered or waitlisted for ${params.eventTitle} on LinkCraft.`,
+    footerNote: `You received this email because you applied to work at ${params.eventTitle} on LinkCraft.`,
   })
 }
 
@@ -442,6 +369,32 @@ export function newMessageEmail(params: {
     quote: params.preview,
     cta: { label: "Reply on LinkCraft", url: params.link },
     footerNote: "You received this email because of an active conversation on LinkCraft.",
+  })
+}
+
+export function projectInviteEmail(params: {
+  recipientName: string
+  orgName: string
+  listingTitle: string
+  note?: string
+  link: string
+}): RenderedEmail {
+  const recipient = params.recipientName.trim() || "there"
+  const note = params.note?.trim()
+  return renderLayout({
+    subject: `${params.orgName} invited you to apply: ${params.listingTitle}`,
+    badge: { label: "Project Invite", tone: "info" },
+    heading: `Invitation from ${params.orgName}`,
+    paragraphs: [
+      `Hi ${recipient}, ${params.orgName} invited you to send a proposal for ${params.listingTitle}.`,
+    ],
+    details: [
+      { label: "Company", value: params.orgName },
+      { label: "Opportunity", value: params.listingTitle },
+    ],
+    quote: note,
+    cta: { label: "View project & apply", url: params.link },
+    footerNote: "You received this email because your LinkCraft profile is listed in the Freelancers directory.",
   })
 }
 

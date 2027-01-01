@@ -15,8 +15,8 @@ import { ApplicationDoc, Lean, ListingDoc, MODELS, OrgDoc } from "../domain/mode
 
 import { listingView, loadOrgs } from "../domain/views"
 
-import { mustBeAllowed, mustBeFree } from "../../common/errors/rules"
-import type { CloseListingDto, ListingBodyDto, ListingQuery, ListingView, Paged, UpdateListingDto } from "@linkcraft/contracts"
+import { mustBeAllowed, mustBeFree, mustExist } from "../../common/errors/rules"
+import { jobRoleCategories, type CloseListingDto, type ListingBodyDto, type ListingQuery, type ListingView, type Paged, type UpdateListingDto } from "@linkcraft/contracts"
 
 
 @Injectable()
@@ -46,18 +46,20 @@ export class ListingsService {
   async update(userId: string, id: string, dto: UpdateListingDto): Promise<ListingView> {
     await this.owned(userId, id)
     const updated = await this.model
-      .findByIdAndUpdate(id, { $set: dto }, { new: true })
+      .findOneAndUpdate({ _id: id, status: { $ne: "removed" } }, { $set: dto }, { returnDocument: "after" })
       .lean<Lean<ListingDoc>>()
-    return this.withOrg(updated!)
+    mustExist(updated, "Listing not found")
+    return this.withOrg(updated)
   }
 
   async close(userId: string, id: string, dto: CloseListingDto): Promise<ListingView> {
     const listing = await this.owned(userId, id)
     mustBeFree(listing.status !== "closed", "Already closed")
     const updated = await this.model
-      .findByIdAndUpdate(id, { $set: { status: "closed", closeReason: dto.reason } }, { new: true })
+      .findOneAndUpdate({ _id: id, status: "open" }, { $set: { status: "closed", closeReason: dto.reason } }, { returnDocument: "after" })
       .lean<Lean<ListingDoc>>()
-    return this.withOrg(updated!)
+    mustBeFree(updated, "Already closed")
+    return this.withOrg(updated)
   }
 
   async list(query: ListingQuery): Promise<Paged<ListingView>> {
@@ -68,11 +70,16 @@ export class ListingsService {
     if (query.level) filter.level = { $in: [...query.level, "any"] }
     if (query.category) filter.category = { $in: query.category }
     Object.assign(filter, locationFilter(query))
-    if (query.orgId) filter.orgId = query.orgId
+    if (query.orgId && Types.ObjectId.isValid(query.orgId)) filter.orgId = query.orgId
+    const and: Record<string, unknown>[] = []
     if (query.q) {
       const rx = searchRegex(query.q)
-      filter.$or = [{ title: rx }, { description: rx }, { category: rx }]
+      and.push({ $or: [{ title: rx }, { description: rx }, { category: rx }] })
     }
+    if (query.roles) {
+      and.push({ $or: [{ title: { $in: query.roles.map(searchRegex) } }, { category: { $in: jobRoleCategories(query.roles) } }] })
+    }
+    if (and.length) filter.$and = and
     const { skip, limit } = pageWindow(query.page)
     const [rows, total] = await Promise.all([
       this.model.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean<Lean<ListingDoc>[]>(),

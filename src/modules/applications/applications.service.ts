@@ -41,13 +41,15 @@ import {
   ListingDoc,
   MODELS,
   OrgDoc,
+  ProfileDoc,
 } from "../domain/models"
 
-import { applicationView } from "../domain/views"
+import { applicationView, loadPhones, loadPublicSlugs, sharesPhone } from "../domain/views"
 
 import { UsersRepository } from "../users/users.repository"
+import { ProfilesService } from "../profiles/profiles.service"
 
-import { mustBeAllowed, mustBeFree, mustExist, orConflict } from "../../common/errors/rules"
+import { mustBeAllowed, mustBeFree, mustBeValid, mustExist, orConflict } from "../../common/errors/rules"
 import type { ApplicationView, ApplicationsQuery, ApplyBodyDto, ChangeStatusDto, Paged } from "@linkcraft/contracts"
 
 
@@ -79,9 +81,21 @@ export class ApplicationsService {
     @InjectModel(MODELS.listing) private readonly listings: Model<ListingDoc>,
     @InjectModel(MODELS.event) private readonly events: Model<EventDoc>,
     @InjectModel(MODELS.org) private readonly orgs: Model<OrgDoc>,
+    @InjectModel(MODELS.profile) private readonly profiles: Model<ProfileDoc>,
     private readonly users: UsersRepository,
-    private readonly notifications: NotificationsService
+    private readonly notifications: NotificationsService,
+    private readonly profileService: ProfilesService
   ) {}
+
+  private async hasPhone(userId: string): Promise<boolean> {
+    return Boolean(await this.profiles.exists({ userId, phone: { $nin: ["", null] } }))
+  }
+
+  /** The first application asks for a phone so the team can reach the applicant; later ones reuse the saved one. */
+  private async requirePhone(userId: string, phone: string | undefined): Promise<void> {
+    if (phone) return this.profileService.savePhone(userId, phone)
+    mustBeValid(await this.hasPhone(userId), "Add a phone number so the team can reach you about this application.")
+  }
 
   /**
    * Applies to a job/project/collaboration. The unique index makes double-submit impossible even under a race.
@@ -105,6 +119,7 @@ export class ApplicationsService {
     mustBeAllowed(String(listing.ownerId) !== userId, "You cannot apply to your own listing")
     // Only an "open" listing whose deadline has not passed accepts applications. No deadline means it never expires.
     mustBeFree(listing.status === "open" && !(listing.deadline && listing.deadline < new Date()), "This listing is closed")
+    await this.requirePhone(userId, dto.phone)
     // The org (for its name) and the user (for their name) do not depend on each other,
     // so both lookups run in parallel and we wait for one round trip instead of two.
     const [org, user] = await Promise.all([
@@ -146,10 +161,11 @@ export class ApplicationsService {
           path,
           undefined,
           notePreview
-        )
+        ),
+      { topic: "applications" }
     )
     // Map the database row to the public view so internal fields (like ownerId) never reach the browser.
-    return applicationView(doc)
+    return (await this.views([doc], userId))[0]
   }
 
   /**
@@ -192,6 +208,7 @@ export class ApplicationsService {
     mustBeFree(!(role.filled >= role.slots), "This role is full")
     // Each role can have its own application deadline; no deadline means it stays open until the event starts.
     mustBeFree(!(role.deadline && role.deadline < new Date()), "Applications for this role are closed")
+    await this.requirePhone(userId, dto.phone)
     // Org name and user name are independent lookups, so they run in parallel (one round trip, not two).
     const [org, user] = await Promise.all([
       this.orgs.findById(event.orgId).lean<Lean<OrgDoc>>(),
@@ -214,7 +231,7 @@ export class ApplicationsService {
     })
     // Tell the organizer someone applied for the role (bell only). notify() never throws.
     // console.debug("[applications] notify organizer about staff application", String(event.ownerId), role.role)
-    const path = "/dashboard/organizer/applications"
+    const path = "/dashboard/organizer/staff"
     const notePreview = this.previewNote(dto.note)
     await this.notifications.notify(
       String(event.ownerId),
@@ -230,10 +247,11 @@ export class ApplicationsService {
           path,
           role.role,
           notePreview
-        )
+        ),
+      { topic: "applications" }
     )
     // Only the public view leaves the server; ownerId and other internal fields stay hidden.
-    return applicationView(doc)
+    return (await this.views([doc], userId))[0]
   }
 
   /**
@@ -283,7 +301,7 @@ export class ApplicationsService {
       .findOneAndUpdate(
         withdrawn,
         { $set: { ...input, status: "applied" }, $push: { history: { status: "applied", at: new Date() } } },
-        { new: true }
+        { returnDocument: "after" }
       )
       .lean<Lean<ApplicationDoc>>()
   }
@@ -344,7 +362,7 @@ export class ApplicationsService {
     }
     // Copy base so the caller's object is not changed, then add each optional filter only if the client sent it.
     const filter: Record<string, unknown> = { ...base }
-    if (query.kind) filter.kind = query.kind
+    if (query.kind) filter.kind = query.kind === "listing" ? { $ne: "staff" } : query.kind
     if (query.status) filter.status = query.status
     // Turn the page number into skip/limit (PAGE_SIZE = 20 rows per page).
     const { skip, limit } = pageWindow(query.page)
@@ -355,7 +373,7 @@ export class ApplicationsService {
       this.model.countDocuments(filter),
     ])
     // Map each row to the public view, then wrap it in the standard paging envelope.
-    return paged(rows.map(applicationView), query.page, total)
+    return paged(await this.views(rows, String(base.applicantId ?? base.ownerId)), query.page, total)
   }
 
   /**
@@ -385,6 +403,12 @@ export class ApplicationsService {
 
     // Staff roles have limited slots, so confirming one claims a slot before the status is written.
     const claimsSlot = dto.status === "hired" && application.kind === "staff"
+    if (claimsSlot) {
+      mustBeValid(
+        await this.hasPhone(userId),
+        "Add your phone in Settings → Profile first, so confirmed crew can reach you on event day."
+      )
+    }
     // Staff "hired" takes one slot atomically; if the status write below loses a race the slot is given back.
     // this.logger.debug(`claim slot app=${application._id} status=${dto.status}`)
     if (claimsSlot) {
@@ -412,13 +436,13 @@ export class ApplicationsService {
     //     If another request won, nothing matches and `updated` is null.
     //   - ownerId: userId → ownership is checked again inside the same atomic operation.
     // $set and $push happen in ONE write, so the status and its history timeline can never disagree.
-    // { new: true } returns the document after the change, which is what we send back.
+    // { returnDocument: "after" } returns the document after the change, which is what we send back.
     // console.debug("[applications] conditional status write", id, application.status, "→", dto.status)
     const updated = await this.model
       .findOneAndUpdate(
         { _id: id, ownerId: userId, status: application.status },
         { $set: { status: dto.status }, $push: { history: { status: dto.status, at: new Date() } } },
-        { new: true }
+        { returnDocument: "after" }
       )
       .lean<Lean<ApplicationDoc>>()
     if (!updated) {
@@ -430,9 +454,8 @@ export class ApplicationsService {
 
     // Pick the human wording for the alert: "hired" depends on kind (hired/accepted/confirmed), the rest come from LABELS.
     const label = dto.status === "hired" ? FINAL_LABEL[application.kind] : LABELS[dto.status]
-    // Freelancers follow proposals on their own page; everything else is under Applications.
     const workspace = await this.notifications.applicantWorkspace(String(application.applicantId), application.kind)
-    const page = workspace === "freelancer" && application.kind === "proposal" ? "proposals" : "applications"
+    const page = application.kind === "staff" ? "crew" : workspace === "freelancer" && application.kind === "proposal" ? "proposals" : "applications"
     const path = `/dashboard/${workspace}/${page}`
     const title = application.roleName ? `${application.roleName} · ${application.title}` : application.title
     // Tell the applicant. The last argument `true` also sends an email, because a decision on your
@@ -451,10 +474,11 @@ export class ApplicationsService {
           application.orgName,
           label,
           path
-        )
+        ),
+      { topic: "applications" }
     )
     // Send back the fresh row from the conditional write, mapped to the public view.
-    return applicationView(updated)
+    return (await this.views([updated], userId))[0]
   }
 
   /**
@@ -501,7 +525,7 @@ export class ApplicationsService {
       .findOneAndUpdate(
         { _id: id, applicantId: userId, status: application.status },
         { $set: { status: "withdrawn" }, $push: { history: { status: "withdrawn", at: new Date() } } },
-        { new: true }
+        { returnDocument: "after" }
       )
       .lean<Lean<ApplicationDoc>>()
     // null means we lost the race: answer 409 so the frontend reloads and shows the real status.
@@ -514,7 +538,7 @@ export class ApplicationsService {
       // Staff withdrawals go to the organizer event inbox; listing applications and proposals go to the company inbox.
       application.kind === "staff" ? "/dashboard/organizer/applications" : "/dashboard/company/applications"
     )
-    return applicationView(updated)
+    return (await this.views([updated], userId))[0]
   }
 
   /**
@@ -524,6 +548,15 @@ export class ApplicationsService {
    * Throws: 404 if the id is malformed or no application has it.
    * Permission checks are left to the caller, because the owner rule and the applicant rule are different.
    */
+  private async views(rows: Lean<ApplicationDoc>[], viewerId: string): Promise<ApplicationView[]> {
+    const peer = (a: Lean<ApplicationDoc>) => String(String(a.ownerId) === viewerId ? a.applicantId : a.ownerId)
+    const [slugs, phones] = await Promise.all([
+      loadPublicSlugs(this.profiles, rows.map((a) => a.applicantId)),
+      loadPhones(this.profiles, rows.filter((a) => sharesPhone(a, viewerId)).map(peer)),
+    ])
+    return rows.map((a) => applicationView(a, slugs, sharesPhone(a, viewerId) ? (phones.get(peer(a)) ?? "") : ""))
+  }
+
   private previewNote(note?: string): string | undefined {
     if (!note) return undefined
     const normalized = note.trim().replace(/\s+/g, " ")

@@ -8,6 +8,7 @@ export interface AuthenticatedUser {
   id: string
   email: string
   roles: UserRole[]
+  onboardedRoles: UserRole[]
   sessionId: string
 }
 

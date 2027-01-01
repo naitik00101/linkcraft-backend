@@ -38,6 +38,7 @@ export async function startApp(database: string) {
   const { setupApp } = await import("../../src/app.setup")
   const { MailService } = await import("../../src/modules/mail/mail.service")
   const { UsersRepository } = await import("../../src/modules/users/users.repository")
+  const { markOnboarded } = await import("../onboard")
 
   // Records every sendXxx(...) call instead of sending mail.
   const outbox: SentMail[] = []
@@ -70,6 +71,7 @@ export async function startApp(database: string) {
     await request(server).post("/api/auth/verify-email").send({ email, otp }).expect(200)
     const agent = request.agent(server)
     await agent.post("/api/auth/sign-in").send({ email, password }).expect(200)
+    await markOnboarded(app, email)
     const me = await agent.get("/api/auth/me").expect(200)
     return { agent, id: me.body.data.id, email }
   }
@@ -115,5 +117,6 @@ export const eventBody = (extra: Record<string, unknown> = {}) => ({
   mode: "on-site",
   category: "Design",
   capacity: 5,
+  staffRoles: [{ role: "Host", slots: 1 }],
   ...extra,
 })

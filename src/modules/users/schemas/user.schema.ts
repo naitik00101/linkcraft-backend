@@ -6,8 +6,8 @@ import { Prop, Schema, SchemaFactory } from "@nestjs/mongoose"
 
 import { HydratedDocument } from "mongoose"
 
-import { USER_ROLES } from "@linkcraft/contracts"
-import type { UserRole } from "@linkcraft/contracts"
+import { LOGIN_ROLE_CHOICES, SIGNUP_ROLES, USER_ROLES } from "@linkcraft/contracts"
+import type { LoginRole, UserRole } from "@linkcraft/contracts"
 
 @Schema({ timestamps: true })
 export class User {
@@ -31,6 +31,18 @@ export class User {
 
   @Prop({ type: [String], enum: USER_ROLES, default: ["member"] })
   roles!: UserRole[]
+
+  @Prop({ type: String, enum: USER_ROLES, default: null })
+  lastRole!: UserRole | null
+
+  @Prop({ type: String, enum: LOGIN_ROLE_CHOICES, default: "last" })
+  loginRole!: LoginRole
+
+  @Prop({ type: [String], enum: SIGNUP_ROLES, default: [] })
+  hiddenRoles!: UserRole[]
+
+  @Prop({ type: [String], enum: SIGNUP_ROLES, default: [] })
+  onboardedRoles!: UserRole[]
 
   @Prop({ default: false })
   isEmailVerified!: boolean

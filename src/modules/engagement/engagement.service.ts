@@ -27,7 +27,6 @@ import {
   MessageDoc,
   MODELS,
   ProfileDoc,
-  RegistrationDoc,
   SaveDoc,
 } from "../domain/models"
 
@@ -45,7 +44,6 @@ export class EngagementService {
     @InjectModel(MODELS.listing) private readonly listings: Model<ListingDoc>,
     @InjectModel(MODELS.event) private readonly events: Model<EventDoc>,
     @InjectModel(MODELS.profile) private readonly profiles: Model<ProfileDoc>,
-    @InjectModel(MODELS.registration) private readonly registrations: Model<RegistrationDoc>,
     private readonly notifications: NotificationsService
   ) {}
 
@@ -106,16 +104,18 @@ export class EngagementService {
 
   /** Compact list of what the user already applied to or saved, so every card can show its state from one request. */
   async keys(userId: string): Promise<KeysResponse> {
-    const [applications, saves] = await Promise.all([
+    const [applications, saves, phone] = await Promise.all([
       this.applications
         .find({ applicantId: userId, status: { $ne: "withdrawn" } })
         .select("listingId eventId roleId")
         .lean<Lean<ApplicationDoc>[]>(),
       this.saves.find({ userId }).select("targetType targetId").lean<Lean<SaveDoc>[]>(),
+      this.profiles.exists({ userId, phone: { $nin: ["", null] } }),
     ])
     return {
       applied: applications.map((a) => (a.listingId ? String(a.listingId) : `${a.eventId}:${a.roleId}`)),
       saved: saves.map((s) => `${s.targetType}:${s.targetId}`),
+      hasPhone: Boolean(phone),
     }
   }
 
@@ -170,7 +170,8 @@ export class EngagementService {
           subjectTitle,
           preview,
           path
-        )
+        ),
+      { topic: "messages", throttleKey: `msg:${applicationId}` }
     )
     return this.view(message.toObject() as Lean<MessageDoc>, userId)
   }
@@ -218,19 +219,19 @@ export class EngagementService {
   }
 
   /** Counters for the dashboard stat tiles, fetched in parallel. */
-  async overview(userId: string, email: string, roles: UserRole[]): Promise<OverviewResponse> {
-    const [unread, saved, sent, shortlisted, received, listings, events, registrations] = await Promise.all([
+  async overview(userId: string, roles: UserRole[]): Promise<OverviewResponse> {
+    const [unread, saved, sent, shortlisted, received, listings, events, crew] = await Promise.all([
       this.notifications.unreadCount(userId),
       this.saves.countDocuments({ userId }),
-      this.applications.countDocuments({ applicantId: userId }),
+      this.applications.countDocuments({ applicantId: userId, kind: { $ne: "staff" } }),
       this.applications.countDocuments({ applicantId: userId, status: { $in: ["shortlisted", "in_conversation"] } }),
       roles.some((r) => r === "company" || r === "organizer")
         ? this.applications.countDocuments({ ownerId: userId })
         : 0,
       this.listings.countDocuments({ ownerId: userId, status: "open" }),
       this.events.countDocuments({ ownerId: userId, status: "published" }),
-      this.registrations.countDocuments({ email, status: { $ne: "cancelled" } }),
+      this.applications.countDocuments({ applicantId: userId, kind: "staff", status: { $nin: ["rejected", "withdrawn"] } }),
     ])
-    return { counts: { unread, saved, sent, shortlisted, received, listings, events, registrations } }
+    return { counts: { unread, saved, sent, shortlisted, received, listings, events, crew } }
   }
 }

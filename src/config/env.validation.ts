@@ -19,7 +19,7 @@ const originSchema = z
 
 const envFields = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  PORT: z.coerce.number().int().positive().default(4000),
+  PORT: z.coerce.number().int().positive().default(5000),
   MONGODB_URI: z.string().min(1).default("mongodb://127.0.0.1:27017/linkcraft"),
   FRONTEND_URL: z.string().url().default("http://localhost:3000"),
   ALLOWED_ORIGINS: z
@@ -55,17 +55,14 @@ const envFields = z.object({
   GOOGLE_CLIENT_ID: z.string().min(1),
   GOOGLE_CLIENT_SECRET: z.string().min(1),
   GOOGLE_CALLBACK_URL: z.string().url(),
+  ERROR_WEBHOOK_URL: optionalString.pipe(z.string().url().startsWith("https://").optional()),
 })
 
 export const envSchema = envFields
   .transform((env) => ({
     ...env,
-    ALLOWED_ORIGINS: env.ALLOWED_ORIGINS ?? [new URL(env.FRONTEND_URL).origin],
+    ALLOWED_ORIGINS: [...new Set([new URL(env.FRONTEND_URL).origin, ...(env.ALLOWED_ORIGINS ?? [])])],
   }))
-  .refine((env) => env.ALLOWED_ORIGINS.includes(new URL(env.FRONTEND_URL).origin), {
-    path: ["ALLOWED_ORIGINS"],
-    message: "Must include the FRONTEND_URL origin",
-  })
   .refine(
     (env) =>
       env.NODE_ENV !== "production" ||

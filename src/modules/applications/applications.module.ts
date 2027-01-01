@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common"
 
 
 import { UsersModule } from "../users/users.module"
+import { ProfilesModule } from "../profiles/profiles.module"
 
 import { ApplicationsController } from "./applications.controller"
 
@@ -13,7 +14,7 @@ import { ApplicationsService } from "./applications.service"
 // Mongo models and NotificationsService need no import here: DomainModule is @Global and provides them everywhere.
 /** Nest module that wires ApplicationsController to ApplicationsService. */
 @Module({
-  imports: [UsersModule],
+  imports: [UsersModule, ProfilesModule],
   controllers: [ApplicationsController],
   providers: [ApplicationsService],
 })
