@@ -28,4 +28,4 @@ RUN npm ci --omit=dev --ignore-scripts
 # Copy compiled NestJS output from the builder stage.
 COPY --from=builder /app/dist ./dist
 
-CMD ["node", "dist/src/main.js"]
+CMD ["node", "dist/main.js"]

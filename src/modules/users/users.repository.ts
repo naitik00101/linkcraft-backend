@@ -157,6 +157,13 @@ export class UsersRepository {
   }
 
   async recordFailedLogin(id: string, maxAttempts: number, lockMs: number): Promise<void> {
+    // After a lock has run out the count starts again; otherwise one typo would lock the account for another round.
+    await this.model
+      .updateOne(
+        { _id: id, loginLockedUntil: { $lte: new Date() } },
+        { $set: { failedLoginAttempts: 0 }, $unset: { loginLockedUntil: "" } }
+      )
+      .exec()
     const updated = await this.model
       .findOneAndUpdate(
         { _id: id },

@@ -26,16 +26,19 @@ export class GoogleStrategy extends PassportStrategy(Strategy, "google") {
     })
   }
 
-  /** Google rejects accounts without a verified email before this ever runs, so `email` is always present. */
+  /**
+   * The email decides which LinkCraft account opens, so it must be one Google has verified. Google also has
+   * accounts on outside addresses whose owner never confirmed them.
+   */
   validate(
     _accessToken: string,
     _refreshToken: string,
     profile: Profile,
     done: VerifyCallback
   ): void {
-    const email = profile.emails?.[0]?.value
-    if (!email) {
-      done(new Error("Google account has no email"), false)
+    const { value: email, verified } = profile.emails?.[0] ?? {}
+    if (!email || String(verified) !== "true") {
+      done(new Error("Google account has no verified email"), false)
       return
     }
     const result: GoogleProfile = {

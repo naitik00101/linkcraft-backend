@@ -11,6 +11,7 @@ import {
   ApplyBodySchema,
   ChangeStatusSchema,
   CloseListingSchema,
+  ContactBodySchema,
   EventBodySchema,
   EventQuerySchema,
   FreelancerQuerySchema,
@@ -53,4 +54,5 @@ export class MessageBody extends createZodDto(MessageBodySchema) {}
 export class MessagesQueryDto extends createZodDto(MessagesQuerySchema) {}
 export class ReportBody extends createZodDto(ReportBodySchema) {}
 export class ResolveReportBody extends createZodDto(ResolveReportSchema) {}
+export class ContactBody extends createZodDto(ContactBodySchema) {}
 export class AdminPageQueryDto extends createZodDto(AdminPageQuerySchema) {}

@@ -23,6 +23,15 @@ import { User } from "./modules/users/schemas/user.schema"
 const PASSWORD = "Demo@12345"
 const DAY = 86_400_000
 
+// State of each demo city, so the location filters have data to work with.
+const STATE_OF: Record<string, string> = {
+  Bengaluru: "Karnataka",
+  Pune: "Maharashtra",
+  Mumbai: "Maharashtra",
+  Delhi: "Delhi",
+}
+const place = (city: string) => (city ? { country: "India", state: STATE_OF[city], city } : {})
+
 const freelancers = [
   { name: "Ananya Desai", headline: "Brand and product designer", category: "Design", city: "Bengaluru", skills: ["Figma", "Branding", "Design systems"], rate: "From ₹1,500/hr", years: 6 },
   { name: "Rohan Mehta", headline: "Full-stack engineer (React, Node)", category: "Engineering", city: "Pune", skills: ["React", "Node.js", "MongoDB"], rate: "From ₹2,000/hr", years: 8 },
@@ -73,7 +82,7 @@ async function seed(): Promise<void> {
     slug: makeSlug("Acme Studio"),
     about: "A product studio building tools for creative teams.",
     website: "https://acme.example",
-    city: "Bengaluru",
+    ...place("Bengaluru"),
     category: "Design",
     trust: "verified",
   })
@@ -84,7 +93,7 @@ async function seed(): Promise<void> {
     slug: makeSlug("Pixel Events"),
     about: "Community meetups and workshops for builders.",
     website: "https://pixel.example",
-    city: "Pune",
+    ...place("Pune"),
     category: "Meetup",
     trust: "verified",
   })
@@ -99,7 +108,7 @@ async function seed(): Promise<void> {
       headline: f.headline,
       about: `${f.name} has ${f.years} years of experience and works with startups and small teams.`,
       category: f.category,
-      city: f.city,
+      ...place(f.city),
       availability: "Available now",
       rate: f.rate,
       yearsExperience: f.years,
@@ -115,6 +124,7 @@ async function seed(): Promise<void> {
   for (const [i, l] of listings.entries()) {
     await listingModel.create({
       ...l,
+      ...place(l.city),
       orgId: company._id,
       ownerId: owner._id,
       deadline: new Date(Date.now() + (7 + i) * DAY),
@@ -129,7 +139,7 @@ async function seed(): Promise<void> {
       slug: makeSlug(title),
       title,
       about: `${title}: an evening of talks, demos and networking for builders in Pune.`,
-      city: "Pune",
+      ...place("Pune"),
       venue: "Pixel Hub, Koregaon Park",
       startsAt: new Date(Date.now() + days * DAY),
       mode: "on-site",

@@ -9,7 +9,7 @@ import { InjectModel } from "@nestjs/mongoose"
 import { Model, Types } from "mongoose"
 
 
-import { mustBeObjectId, pageWindow, paged, searchRegex } from "../../common/utils/query.util"
+import { locationFilter, mustBeObjectId, notExpired, pageWindow, paged, searchRegex } from "../../common/utils/query.util"
 
 import { ApplicationDoc, Lean, ListingDoc, MODELS, OrgDoc } from "../domain/models"
 
@@ -61,13 +61,14 @@ export class ListingsService {
   }
 
   async list(query: ListingQuery): Promise<Paged<ListingView>> {
-    const filter: Record<string, unknown> = { status: "open" }
+    // Past the deadline nobody can apply, so the listing leaves the public list (its own page still opens).
+    const filter: Record<string, unknown> = { status: "open", deadline: notExpired() }
     if (query.type) filter.type = { $in: query.type }
     if (query.mode) filter.mode = { $in: query.mode }
     if (query.level) filter.level = { $in: [...query.level, "any"] }
     if (query.category) filter.category = { $in: query.category }
-    if (query.city) filter.city = searchRegex(query.city)
-    if (query.orgId && Types.ObjectId.isValid(query.orgId)) filter.orgId = query.orgId
+    Object.assign(filter, locationFilter(query))
+    if (query.orgId) filter.orgId = query.orgId
     if (query.q) {
       const rx = searchRegex(query.q)
       filter.$or = [{ title: rx }, { description: rx }, { category: rx }]

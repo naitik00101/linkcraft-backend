@@ -37,6 +37,13 @@ export const REGISTRATION_STATUSES = ["registered", "waitlist", "cancelled"] as 
 export const SAVE_TARGETS =["listing", "event", "freelancer"] as const
 export const REPORT_TARGETS = ["listing", "event", "profile", "organization"] as const
 export const REPORT_STATUSES = ["open", "resolved", "dismissed"] as const
+export const CONTACT_TOPICS = [
+  "I need help with my account",
+  "I want to report a profile or listing",
+  "I am an organizer or company",
+  "Something else",
+] as const
+export const CONTACT_STATUSES = ["open", "handled"] as const
 // Fixed page size for every paginated list so the frontend and backend agree on page math.
 export const PAGE_SIZE = 20
 
@@ -85,6 +92,29 @@ const text = (max: number) => z.string().trim().max(max)
 const requiredText = (max: number, message = "This field is required.") =>
   z.string().trim().min(1, message).max(max)
 const urlSchema = z.string().trim().url("Enter a valid link.").max(300)
+/**
+ * A place is stored as the three names the dropdowns show ("India", "Maharashtra", "Pune"). All parts are optional:
+ * some countries have no states or city list, and records saved before country and state existed only have a city.
+ */
+const locationFields = {
+  country: text(80),
+  state: text(80),
+  city: text(80),
+}
+const locationDefaults = {
+  country: locationFields.country.default(""),
+  state: locationFields.state.default(""),
+  city: locationFields.city.default(""),
+}
+/** Search filters: country and state match exactly, city matches any part of the name. */
+const locationQuery = {
+  country: text(80).optional(),
+  state: text(80).optional(),
+  city: text(80).optional(),
+}
+const objectIdSchema = z.string().regex(/^[a-f0-9]{24}$/i, "Invalid id.")
+// null clears a date. Without nullable(), coercion would read null as 1 January 1970.
+const optionalDate = z.coerce.date().nullable().optional()
 const pageSchema = z.coerce.number().int().min(1).max(10_000).default(1)
 // Query strings send multi-value filters as "a,b,c"; this turns that into a validated array (max 12 values) and passes real arrays through.
 const csv = <T extends z.ZodType>(item: T) =>
@@ -112,7 +142,9 @@ export const ExperienceItemSchema = z.object({
 export const UpdateProfileSchema =z.object({
   headline: text(120).optional(),
   about: text(2000).optional(),
-  city: text(80).optional(),
+  country: locationFields.country.optional(),
+  state: locationFields.state.optional(),
+  city: locationFields.city.optional(),
   category: text(60).optional(),
   availability: text(60).optional(),
   rate: text(50).optional(),
@@ -134,7 +166,7 @@ export const FreelancerQuerySchema = z.object({
   q: text(100).optional(),
   category: csv(text(60)),
   availability: csv(text(60)),
-  city: text(80).optional(),
+  ...locationQuery,
   page: pageSchema,
 })
 
@@ -143,7 +175,7 @@ const orgFields = {
   name: requiredText(120, "Enter a name."),
   about: text(2000),
   website: z.union([urlSchema, z.literal("")]),
-  city: text(80),
+  ...locationFields,
   category: text(60),
 }
 export const UpsertOrgSchema = z.object({
@@ -151,7 +183,7 @@ export const UpsertOrgSchema = z.object({
   ...orgFields,
   about: orgFields.about.default(""),
   website: orgFields.website.default(""),
-  city: orgFields.city.default(""),
+  ...locationDefaults,
   category: orgFields.category.default(""),
 })
 /** No defaults here: a PATCH must only touch the fields the client sent. */
@@ -166,28 +198,28 @@ const listingFields = {
   mode: WorkModeSchema,
   level: ExperienceLevelSchema,
   category: requiredText(60, "Pick a category."),
-  city: text(80),
+  ...locationFields,
   pay: text(80),
-  deadline: z.coerce.date().optional(),
+  deadline: optionalDate,
 }
 export const ListingBodySchema = z.object({
   ...listingFields,
   level: listingFields.level.default("any"),
-  city: listingFields.city.default(""),
+  ...locationDefaults,
   pay: listingFields.pay.default(""),
 })
 /** No defaults here: a PATCH must only touch the fields the client sent. */
 export const UpdateListingSchema = z.object(listingFields).partial()
 export const CloseListingSchema = z.object({ reason: text(200).default("") })
-// orgId must be exactly 24 chars (a Mongo ObjectId hex string) so bad ids fail validation before hitting the DB.
+// orgId must be a Mongo ObjectId hex string, so bad ids fail validation instead of being ignored.
 export const ListingQuerySchema =z.object({
   q: text(100).optional(),
   type: csv(ListingTypeSchema),
   mode: csv(WorkModeSchema),
   level: csv(ExperienceLevelSchema),
   category: csv(text(60)),
-  city: text(80).optional(),
-  orgId: z.string().length(24).optional(),
+  ...locationQuery,
+  orgId: objectIdSchema.optional(),
   page: pageSchema,
 })
 
@@ -210,7 +242,7 @@ export const StaffRoleInputSchema =z.object({
   role: requiredText(80),
   slots: z.number().int().min(1).max(500),
   pay: text(80).default(""),
-  deadline: z.coerce.date().optional(),
+  deadline: optionalDate,
 })
 export const ScheduleItemSchema = z.object({
   time: requiredText(30),
@@ -220,7 +252,7 @@ export const ScheduleItemSchema = z.object({
 const eventFields = {
   title: requiredText(140, "Enter a title."),
   about: requiredText(5000, "Describe the event."),
-  city: text(80),
+  ...locationFields,
   venue: text(120),
   startsAt: z.coerce.date(),
   mode: z.enum(EVENT_MODES),
@@ -233,7 +265,7 @@ const eventFields = {
 }
 export const EventBodySchema = z.object({
   ...eventFields,
-  city: eventFields.city.default(""),
+  ...locationDefaults,
   venue: eventFields.venue.default(""),
   staffRoles: eventFields.staffRoles.default([]),
   schedule: eventFields.schedule.default([]),
@@ -243,7 +275,7 @@ export const UpdateEventSchema = z.object(eventFields).partial()
 export const EventQuerySchema = z.object({
   q: text(100).optional(),
   category: csv(text(60)),
-  city: text(80).optional(),
+  ...locationQuery,
   mode: csv(z.enum(EVENT_MODES)),
   staff: z.enum(["true"]).optional(),
   page: pageSchema,
@@ -270,6 +302,17 @@ export const ReportBodySchema = z.object({
 export const ResolveReportSchema =z.object({
   action: z.enum(["resolve", "dismiss", "remove"]),
   note: text(300).default(""),
+})
+// Public contact form. Visitors need no account, so the email is how support answers them.
+export const ContactBodySchema = z.object({
+  name: requiredText(100, "Enter your name."),
+  email: z.string().trim().toLowerCase().email("Enter a valid email address.").max(200),
+  topic: z.enum(CONTACT_TOPICS),
+  message: z
+    .string()
+    .trim()
+    .min(10, "Write a short message (at least 10 characters).")
+    .max(3000, "Keep the message under 3000 characters."),
 })
 export const AdminPageQuerySchema = z.object({
   q: text(100).optional(),
@@ -298,6 +341,7 @@ export type SaveBodyDto = z.infer<typeof SaveBodySchema>
 export type MessageBodyDto = z.infer<typeof MessageBodySchema>
 export type ReportBodyDto = z.infer<typeof ReportBodySchema>
 export type ResolveReportDto = z.infer<typeof ResolveReportSchema>
+export type ContactBodyDto = z.infer<typeof ContactBodySchema>
 export type AdminPageQuery = z.infer<typeof AdminPageQuerySchema>
 
 export interface Paged<T> {
@@ -307,13 +351,19 @@ export interface Paged<T> {
   total: number
 }
 
-export interface ProfileView {
+/** "" means not given. Old records have a city but no country or state. */
+export interface LocationView {
+  country: string
+  state: string
+  city: string
+}
+
+export interface ProfileView extends LocationView {
   id: string
   slug: string
   name: string
   headline: string
   about: string
-  city: string
   category: string
   availability: string
   rate: string
@@ -330,19 +380,18 @@ export interface MyProfileView extends ProfileView {
   completeness: number
 }
 
-export interface OrgView {
+export interface OrgView extends LocationView {
   id: string
   kind: OrgKind
   slug: string
   name: string
   about: string
   website: string
-  city: string
   category: string
   trust: TrustState
 }
 
-export interface ListingView {
+export interface ListingView extends LocationView {
   id: string
   type: ListingType
   title: string
@@ -350,7 +399,6 @@ export interface ListingView {
   mode: WorkMode
   level: ExperienceLevel
   category: string
-  city: string
   pay: string
   deadline: string | null
   status: ListingStatus
@@ -368,12 +416,11 @@ export interface StaffRoleView {
   pay: string
   deadline: string | null
 }
-export interface EventView {
+export interface EventView extends LocationView {
   id: string
   slug: string
   title: string
   about: string
-  city: string
   venue: string
   startsAt: string
   mode: EventMode
@@ -456,6 +503,15 @@ export interface ReportView {
   status: ReportStatus
   reporterName: string
   resolution: string
+  createdAt: string
+}
+export interface ContactMessageView {
+  id: string
+  name: string
+  email: string
+  topic: (typeof CONTACT_TOPICS)[number]
+  message: string
+  status: (typeof CONTACT_STATUSES)[number]
   createdAt: string
 }
 export interface AuditView {

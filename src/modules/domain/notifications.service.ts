@@ -9,7 +9,7 @@ import { InjectModel } from "@nestjs/mongoose"
 
 import { Model } from "mongoose"
 
-import type { NotificationsResponse } from "@linkcraft/contracts"
+import type { ApplicationKind, NotificationsResponse } from "@linkcraft/contracts"
 
 import { MailService } from "../mail/mail.service"
 
@@ -50,6 +50,16 @@ export class NotificationsService {
     } catch (error) {
       this.logger.error(`notify failed: ${(error as Error).message}`)
     }
+  }
+
+  /**
+   * The dashboard an applicant should land on. The web app only opens workspaces the user has a role for,
+   * so a freelancer without the member role must not be sent to /dashboard/member.
+   */
+  async applicantWorkspace(userId: string, kind: ApplicationKind): Promise<"member" | "freelancer"> {
+    const roles = (await this.users.findById(userId))?.roles ?? []
+    if (!roles.includes("freelancer")) return "member"
+    return kind === "proposal" || !roles.includes("member") ? "freelancer" : "member"
   }
 
   async list(userId: string): Promise<NotificationsResponse> {

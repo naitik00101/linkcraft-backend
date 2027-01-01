@@ -9,6 +9,8 @@ import { ConfigService } from "@nestjs/config"
 import { createTransport, Transporter } from "nodemailer"
 
 
+import type { ContactBodyDto } from "@linkcraft/contracts"
+
 import type { Env } from "../../config/env.validation"
 
 import {
@@ -43,16 +45,15 @@ export class MailService {
 
   constructor(config: ConfigService<Env, true>) {
     const host = config.get("SMTP_HOST", { infer: true })
+    const user = config.get("SMTP_USER", { infer: true })
     this.from = config.get("MAIL_FROM", { infer: true })
     this.frontendUrl = config.get("FRONTEND_URL", { infer: true }).replace(/\/+$/, "")
     this.transporter = host
       ? createTransport({
           host,
           port: config.get("SMTP_PORT", { infer: true }),
-          auth: {
-            user: config.get("SMTP_USER", { infer: true }),
-            pass: config.get("SMTP_PASS", { infer: true }),
-          },
+          // Relays that trust the network have no login; an empty auth block would make every send fail.
+          ...(user ? { auth: { user, pass: config.get("SMTP_PASS", { infer: true }) } } : {}),
         })
       : null
   }
@@ -184,6 +185,23 @@ export class MailService {
     )
   }
 
+  /** Forwards a contact form message to support. Reply-To is the visitor, so support can just press Reply. */
+  sendContactMessage(to: string, message: ContactBodyDto): Promise<void> {
+    const link = this.url("/dashboard/admin/support")
+    return this.send(
+      to,
+      noticeEmail({
+        subject: `Contact form: ${message.topic}`,
+        heading: message.topic,
+        body: `${message.name} (${message.email}) wrote: ${message.message}`,
+        actionLabel: "Open support inbox",
+        link,
+      }),
+      link,
+      message.email
+    )
+  }
+
   sendNotice(
     email: string,
     subject: string,
@@ -216,7 +234,8 @@ export class MailService {
   private async send(
     to: string,
     rendered: RenderedEmail,
-    debugHint?: string
+    debugHint?: string,
+    replyTo?: string
   ): Promise<void> {
     if (!this.transporter) {
       this.logger.log(
@@ -229,6 +248,7 @@ export class MailService {
     await this.transporter.sendMail({
       from: this.from,
       to,
+      replyTo,
       subject: rendered.subject,
       html: rendered.html,
       text: rendered.text,

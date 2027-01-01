@@ -54,7 +54,7 @@ export class EngagementService {
     mustBeObjectId(dto.targetId, "Item not found")
     if (dto.targetType === "listing") return Boolean(await this.listings.exists({ _id: dto.targetId, status: { $ne: "removed" } }))
     if (dto.targetType === "event") return Boolean(await this.events.exists({ _id: dto.targetId, status: "published" }))
-    return Boolean(await this.profiles.exists({ _id: dto.targetId, isPublic: true }))
+    return Boolean(await this.profiles.exists({ _id: dto.targetId, isPublic: true, isFreelancer: true }))
   }
 
   async save(userId: string, dto: SaveBodyDto): Promise<{ saved: true }> {
@@ -68,6 +68,7 @@ export class EngagementService {
   }
 
   async unsave(userId: string, dto: SaveBodyDto): Promise<{ saved: false }> {
+    mustBeObjectId(dto.targetId, "Item not found")
     await this.saves.deleteOne({ userId, targetType: dto.targetType, targetId: dto.targetId })
     return { saved: false }
   }
@@ -75,17 +76,24 @@ export class EngagementService {
   async mySaves(userId: string): Promise<SaveView[]> {
     const rows = await this.saves.find({ userId }).sort({ createdAt: -1 }).limit(100).lean<Lean<SaveDoc>[]>()
     const idsOf = (type: string) => rows.filter((r) => r.targetType === type).map((r) => r.targetId)
+    // Same visibility rules as the public pages, so a saved item never links to a 404.
     const [listings, events, profiles] = await Promise.all([
-      this.listings.find({ _id: { $in: idsOf("listing") } }).lean<Lean<ListingDoc>[]>(),
-      this.events.find({ _id: { $in: idsOf("event") } }).lean<Lean<EventDoc>[]>(),
-      this.profiles.find({ _id: { $in: idsOf("freelancer") } }).lean<Lean<ProfileDoc>[]>(),
+      this.listings
+        .find({ _id: { $in: idsOf("listing") }, status: { $ne: "removed" } })
+        .lean<Lean<ListingDoc>[]>(),
+      this.events
+        .find({ _id: { $in: idsOf("event") }, status: { $ne: "draft" } })
+        .lean<Lean<EventDoc>[]>(),
+      this.profiles
+        .find({ _id: { $in: idsOf("freelancer") }, isPublic: true, isFreelancer: true })
+        .lean<Lean<ProfileDoc>[]>(),
     ])
     const views = new Map<string, Omit<SaveView, "id" | "targetType" | "targetId">>()
     listings.forEach((l) =>
       views.set(String(l._id), { title: l.title, subtitle: `${l.type} · ${l.category}`, href: `/opportunities/${l._id}` })
     )
     events.forEach((e) =>
-      views.set(String(e._id), { title: e.title, subtitle: `${e.city} · ${e.category}`, href: `/events/${e.slug}` })
+      views.set(String(e._id), { title: e.title, subtitle: [e.city || e.country, e.category].filter(Boolean).join(" · "), href: `/events/${e.slug}` })
     )
     profiles.forEach((p) =>
       views.set(String(p._id), { title: p.name, subtitle: p.headline, href: `/freelancers/${p.slug}` })
@@ -123,13 +131,15 @@ export class EngagementService {
     return application
   }
 
+  /** Oldest first. Opening a chat returns its newest 200 messages; polling with `after` returns what came next. */
   async thread(userId: string, applicationId: string, after?: Date): Promise<MessageView[]> {
     await this.party(userId, applicationId)
     const rows = await this.messages
       .find({ applicationId, ...(after ? { createdAt: { $gt: after } } : {}) })
-      .sort({ createdAt: 1 })
+      .sort({ createdAt: after ? 1 : -1 })
       .limit(200)
       .lean<Lean<MessageDoc>[]>()
+    if (!after) rows.reverse()
     return rows.map((m) => this.view(m, userId))
   }
 
@@ -141,7 +151,9 @@ export class EngagementService {
     const peerId = senderIsApplicant ? application.ownerId : application.applicantId
     // The owner of a staff application is an organizer, the owner of any other application is a company.
     const ownerWorkspace = application.kind === "staff" ? "organizer" : "company"
-    const peerWorkspace = senderIsApplicant ? ownerWorkspace : "member"
+    const peerWorkspace = senderIsApplicant
+      ? ownerWorkspace
+      : await this.notifications.applicantWorkspace(String(peerId), application.kind)
     const path = `/dashboard/${peerWorkspace}/messages`
     const subjectTitle = application.roleName ? `${application.roleName} · ${application.title}` : application.title
     const preview = this.previewText(text)
@@ -217,7 +229,7 @@ export class EngagementService {
         : 0,
       this.listings.countDocuments({ ownerId: userId, status: "open" }),
       this.events.countDocuments({ ownerId: userId, status: "published" }),
-      this.registrations.countDocuments({ email }),
+      this.registrations.countDocuments({ email, status: { $ne: "cancelled" } }),
     ])
     return { counts: { unread, saved, sent, shortlisted, received, listings, events, registrations } }
   }
